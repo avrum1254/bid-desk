@@ -42,12 +42,12 @@ function parse(result: unknown): any {
   }
 }
 
-export async function callTools(calls: { name: string; args: Record<string, unknown> }[]): Promise<any[]> {
+export async function callTools(calls: { name: string; args: Record<string, unknown> }[], at = 4): Promise<any[]> {
   return withClient(async (c) => {
     const out: any[] = [];
     // Run a few at a time to stay inside agentcentral's rate limits.
-    for (let i = 0; i < calls.length; i += 4) {
-      const batch = calls.slice(i, i + 4);
+    for (let i = 0; i < calls.length; i += at) {
+      const batch = calls.slice(i, i + at);
       const res = await Promise.all(batch.map((x) => c.callTool({ name: x.name, arguments: x.args }).then(parse)));
       out.push(...res);
     }

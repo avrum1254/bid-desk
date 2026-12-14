@@ -1,5 +1,7 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AdsTab from './AdsTab';
+import type { Plan } from '@/lib/plan';
 import { marginOf, suggest, type ProductInfo, type ProductStat, type Row, type Settings, type Suggestion } from '@/lib/logic';
 
 type Data = {
@@ -13,12 +15,17 @@ type Data = {
   profile: string;
 };
 type Edit = { bid?: number | null; on?: boolean };
-type Tab = 'changes' | 'products' | 'rules' | 'history';
+type Tab = 'ads' | 'changes' | 'products' | 'rules' | 'history';
 type Filter = 'picked' | 'raise' | 'lower' | 'hold' | 'all';
 
-const money = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '–' : (n < 0 ? '−$' : '$') + Math.abs(n).toFixed(2));
+const money = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '-' : (n < 0 ? '−$' : '$') + Math.abs(n).toFixed(2));
 const money0 = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '–' : (n < 0 ? '−$' : '$') + Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: 0 }));
 const pct = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '–' : n.toFixed(1) + '%');
+const PRODUCT_LIST: Record<string, string> = { B075Y2LG8V: 'Window & Glass Cloth', B0GCBJNSPQ: 'Swiffer pads' };
+function ago(t: string) {
+  const m = Math.round((Date.now() - new Date(t).getTime()) / 60000);
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+}
 const numOrNull = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? null : Number(v));
 
 const RULES: [keyof Settings['rules'], string, string, number][] = [
@@ -47,7 +54,11 @@ export default function BidDesk() {
   const [msg, setMsg] = useState<{ text: string; bad?: boolean } | null>({ text: 'Loading your ad data…' });
   const [busy, setBusy] = useState(false);
   const [edits, setEdits] = useState<Record<string, Edit>>({});
-  const [tab, setTab] = useState<Tab>('changes');
+  const [tab, setTab] = useState<Tab>('ads');
+  const [plan, setPlan] = useState<Plan | null>(null);
+  const [planMsg, setPlanMsg] = useState('');
+  const [sel, setSel] = useState('B075Y2LG8V');
+  const [dark, setDark] = useState<boolean | null>(null);
   const [filter, setFilter] = useState<Filter>('picked');
   const [saved, setSaved] = useState('');
   const [sheet, setSheet] = useState<null | { phase: 'preview' | 'applying' | 'done'; preview?: Record<string, { current: number | null; status: string; message?: string }>; token?: string; error?: string; result?: any }>(null);
@@ -69,7 +80,20 @@ export default function BidDesk() {
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  const loadPlan = useCallback(async (fresh = false) => {
+    setPlanMsg('');
+    try {
+      setPlan(await api('/api/plan' + (fresh ? '?fresh=1' : '')));
+    } catch (e) {
+      setPlanMsg((e as Error).message);
+    }
+  }, []);
+
+  useEffect(() => { load(); loadPlan(); }, [load, loadPlan]);
+  useEffect(() => {
+    if (dark == null) return;
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  }, [dark]);
 
   const info = data?.info || {};
   const rows = data?.rows || [];
@@ -141,35 +165,36 @@ export default function BidDesk() {
 
   return (
     <>
-      <header>
-        <div className="wrap">
-          <div className="top">
-            <div className="brand">
-              <div className="mark" aria-hidden="true">BD</div>
-              <div>
-                <h1>Bid desk<span className="live">Live</span></h1>
-                <div className="sub">
-                  Amazon US · Sponsored Products
-                  {data && ` · ${data.range.start} to ${data.range.end} · bids read ${new Date(data.readAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`}
-                </div>
-              </div>
-            </div>
-            <div className="hdr-acts">
-              <button type="button" onClick={load} disabled={busy}>Refresh</button>
-              <form action="/api/logout" method="post"><button type="submit">Log out</button></form>
-            </div>
+      <div className="topbar">
+        <div className="wrap tb">
+          <div className="tb-l">
+            <span className="pico" aria-hidden="true">▤</span>
+            <b>Bid desk</b>
+            <span className="live">Live{data ? ' · ' + new Date(data.readAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''}</span>
           </div>
-          <div className="kpis">
-            <div className="kpi"><div className="v">{data ? money0(kpis.sp) : '–'}</div><div className="l">Ad spend</div></div>
-            <div className="kpi"><div className="v">{data ? money0(kpis.sa) : '–'}</div><div className="l">Ad sales</div></div>
-            <div className="kpi"><div className="v">{data ? pct(kpis.acos) : '–'}</div><div className="l">ACOS</div></div>
-            <div className="kpi"><div className={'v' + (kpis.profit != null && kpis.profit < 0 ? ' neg' : '')}>{data ? (kpis.profit == null ? 'Set margins' : money0(kpis.profit)) : '–'}</div><div className="l">Profit after ads</div></div>
+          <div className="tb-r">
+            <select aria-label="Currency" defaultValue="USD"><option value="USD">$ USD</option></select>
+            <button type="button" className="ico" aria-label="Dark mode" aria-pressed={!!dark} onClick={() => setDark(!dark)}>{dark ? '☀' : '☾'}</button>
+            <button type="button" className="ask" onClick={() => { load(); loadPlan(true); }} disabled={busy}>{busy ? 'Refreshing…' : 'Refresh data'}</button>
+            <form action="/api/logout" method="post"><button type="submit" className="ghost">Log out</button></form>
+            <span className="upd">{data ? 'Updated ' + ago(data.readAt) : ''}</span>
           </div>
         </div>
-      </header>
+      </div>
+      <div className="wrap phead">
+        <div>
+          <h1>Top Seller Plans</h1>
+          <div className="psub">ASIN {sel} · {info[sel]?.name || ''}</div>
+        </div>
+        <div className="pills" role="group" aria-label="Product">
+          {Object.entries(PRODUCT_LIST).map(([a, n]) => (
+            <button key={a} type="button" aria-pressed={sel === a} onClick={() => setSel(a)}>{info[a]?.name || n}</button>
+          ))}
+        </div>
+      </div>
       <nav>
-        <div className="wrap" role="tablist">
-          {([['changes', 'Bid changes'], ['products', 'Margins'], ['rules', 'Rules'], ['history', 'History']] as [Tab, string][]).map(([k, l]) => (
+        <div className="wrap tabs" role="tablist">
+          {([['ads', 'Ads'], ['changes', 'Bid changes'], ['products', 'Margins'], ['rules', 'Rules'], ['history', 'History']] as [Tab, string][]).map(([k, l]) => (
             <button key={k} role="tab" type="button" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>
           ))}
         </div>
@@ -177,8 +202,23 @@ export default function BidDesk() {
       <main className="wrap">
         {msg && <div className="banner" role={msg.bad ? 'alert' : 'status'}>{msg.text}{msg.bad && <><br /><button type="button" onClick={load}>Try again</button></>}</div>}
 
+        {tab === 'ads' && (
+          <section>
+            <AdsTab plan={plan} asin={sel} margin={marginOf(sel, settings, info)} msg={planMsg} onRetry={() => loadPlan(true)} />
+          </section>
+        )}
+
         {tab === 'changes' && data && (
           <section>
+            <div className="pcard">
+              <h3>Last {data.range.days} days — keywords and targets</h3>
+              <div className="tiles four">
+                <div className="tile"><div className="tl">Ad spend</div><div className="tv">{money0(kpis.sp)}</div></div>
+                <div className="tile"><div className="tl">PPC sales</div><div className="tv">{money0(kpis.sa)}</div></div>
+                <div className="tile"><div className="tl">ACOS</div><div className="tv">{pct(kpis.acos)}</div></div>
+                <div className="tile"><div className="tl">Profit after ads</div><div className={'tv' + (kpis.profit != null && kpis.profit < 0 ? ' neg' : '')}>{kpis.profit == null ? 'Set margins' : money0(kpis.profit)}</div></div>
+              </div>
+            </div>
             <div className="chips" role="group" aria-label="Show">
               {([['picked', `Picked (${picked.length})`], ['raise', 'Raise'], ['lower', 'Lower'], ['hold', 'No change'], ['all', `All (${view.length})`]] as [Filter, string][]).map(([k, l]) => (
                 <button key={k} type="button" aria-pressed={filter === k} onClick={() => setFilter(k)}>{l}</button>
