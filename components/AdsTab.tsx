@@ -1,5 +1,6 @@
 'use client';
 import type { Plan } from '@/lib/plan';
+import SheetTable, { type Col } from './SheetTable';
 
 const usd0 = (n: number | null) => (n == null || !Number.isFinite(n) ? '-' : (n < 0 ? '-$' : '$') + Math.round(Math.abs(n)).toLocaleString('en-US'));
 const usd2 = (n: number | null) => (n == null || !Number.isFinite(n) ? '-' : (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
@@ -25,6 +26,16 @@ export default function AdsTab({ plan, asin, margin, msg, onRetry }: { plan: Pla
     const net = x.sales != null && margin != null ? (x.sales * margin) / 100 - x.spend : null;
     return { date: d.date, ...x, tacos, net };
   }).reverse();
+  type Day = (typeof rows)[number];
+  const dayCols: Col<Day>[] = [
+    { k: 'date', l: 'Date', v: (r) => r.date, f: (r) => day(r.date) },
+    { k: 'units', l: 'Units', v: (r) => r.units, f: (r) => (r.units == null ? '-' : String(r.units)) },
+    { k: 'ppcUnits', l: 'PPC units', v: (r) => r.ppcUnits },
+    { k: 'sales', l: 'Sales', v: (r) => r.sales, f: (r) => usd2(r.sales) },
+    { k: 'spend', l: 'Ad spend', v: (r) => r.spend, f: (r) => usd2(r.spend) },
+    { k: 'tacos', l: 'TACOS', tint: true, v: (r) => r.tacos, f: (r) => pc(r.tacos) },
+    { k: 'net', l: 'Net profit', v: (r) => r.net, cls: (r) => (r.net != null && r.net < 0 ? 'neg' : ''), f: (r) => usd2(r.net) },
+  ];
   const tiles: [string, string][] = [
     ['Ad spend', usd0(spend)],
     ['PPC sales', usd0(ppcSales)],
@@ -40,24 +51,7 @@ export default function AdsTab({ plan, asin, margin, msg, onRetry }: { plan: Pla
       </div>
       <div className="pcard">
         <h3>Daily ad spend — last 60 days</h3>
-        <div className="tscroll">
-          <table className="ptable">
-            <thead><tr><th>Date</th><th>Units</th><th>PPC units</th><th>Sales</th><th>Ad spend</th><th className="tac">TACOS</th><th>Net profit</th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.date}>
-                  <td>{day(r.date)}</td>
-                  <td className="n">{r.units == null ? '-' : r.units}</td>
-                  <td className="n">{r.ppcUnits}</td>
-                  <td className="n">{usd2(r.sales)}</td>
-                  <td className="n">{usd2(r.spend)}</td>
-                  <td className="n tac">{pc(r.tacos)}</td>
-                  <td className={'n' + (r.net != null && r.net < 0 ? ' neg' : '')}>{usd2(r.net)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <SheetTable<Day> id="ads:daily" mgr={false} cols={dayCols} rows={rows} rowKey={(r) => r.date} defaultSort={{ k: 'date', asc: false }} page={60} />
         <p className="note">{plan.brThrough ? `Units and sales come from Amazon's Business Report, which runs about 3 days behind (through ${day(plan.brThrough)}). ` : ''}Net profit is sales × your margin on the Margins tab, minus ad spend{margin == null ? ', so it shows once a margin is set' : ''}.</p>
       </div>
     </>

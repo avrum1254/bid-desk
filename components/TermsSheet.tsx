@@ -4,6 +4,7 @@ import type { Manager as Data, Target, Term } from '@/lib/manager';
 import { econ, kwGroups } from '@/lib/money';
 import type { ProductInfo, Settings } from '@/lib/logic';
 import { int, pc, qkey, usd, type QChange, type QItem } from './fmt';
+import SheetTable, { type Col } from './SheetTable';
 
 const norm = (s: string) => s.toLowerCase().replace(/["'\s]/g, '');
 
@@ -35,6 +36,41 @@ export default function TermsSheet({ target, data, settings, info, queue, setCha
   const toggle = (c: QChange, text: string, what: string, to: string) => setChange(qkey(c), has(c) ? null : { c, text, what, from: 'new', to });
   const tot = terms.reduce((a, t) => ({ s: a.s + t.spend, sa: a.sa + t.sales, o: a.o + t.orders, c: a.c + t.clicks }), { s: 0, sa: 0, o: 0, c: 0 });
   const tgt = E.target;
+  const kwOf = (t: Term): QChange | null => (g ? { kind: 'keyword', type: 'adgroup', id: g.id, campaignId: g.campaignId, text: t.term.toLowerCase().trim(), match: 'EXACT', bid: bidFor(t) } : null);
+  const negOf = (t: Term): QChange => ({ kind: 'negative', type: 'campaign', id: target.campaignId, text: t.term.toLowerCase().trim(), match: 'NEGATIVE_EXACT' });
+  const canNeg = (t: Term) => !(t.match.toUpperCase() === 'EXACT' && t.term.toLowerCase().trim() === target.text.toLowerCase());
+  const good = (t: Term) => t.orders > 0 && tgt != null && t.acos != null && t.acos <= tgt;
+  const bad = (t: Term) => t.orders === 0 && t.spend > 0;
+  const cols: Col<Term>[] = [
+    { k: 'term', l: 'Search term', left: true, v: (t) => t.term, f: (t) => <div className="kwc">{t.term}{exactSet.has(t.term.toLowerCase().trim()) && <small>already an exact keyword</small>}</div> },
+    { k: 'clicks', l: 'Clicks', v: (t) => t.clicks, f: (t) => int(t.clicks) },
+    { k: 'orders', l: 'Orders', v: (t) => t.orders, f: (t) => int(t.orders) },
+    { k: 'spend', l: 'Spend', v: (t) => t.spend, f: (t) => usd(t.spend) },
+    { k: 'sales', l: 'Sales', v: (t) => t.sales, f: (t) => usd(t.sales) },
+    { k: 'acos', l: 'ACOS', v: (t) => t.acos, cls: (t) => (good(t) ? 'pos' : t.acos != null && tgt != null && t.acos > tgt ? 'neg' : bad(t) ? 'neg' : ''), f: (t) => (t.acos == null ? (t.spend ? 'no sales' : '-') : pc(t.acos)) },
+    { k: 'cvr', l: 'Conv.', v: (t) => t.cvr, f: (t) => pc(t.cvr) },
+    { k: 'cpc', l: 'CPC', v: (t) => t.cpc, f: (t) => usd(t.cpc) },
+    {
+      k: 'act', l: '', fixed: true, v: () => null, cls: () => 'acts-cell', f: (t) => {
+        const kw = kwOf(t), neg = negOf(t), text = t.term.toLowerCase().trim();
+        return <>
+          {kw && !exactSet.has(text) && <button type="button" className={'sm' + (has(kw) ? ' pri' : good(t) ? ' q' : '')} onClick={() => toggle(kw, t.term, `New exact keyword in ${g!.campaignName}`, usd(bidFor(t)))}>{has(kw) ? `Added ${usd(bidFor(t))}` : `Add exact ${usd(bidFor(t))}`}</button>}
+          {canNeg(t) && <button type="button" className={'sm' + (has(neg) ? ' pri' : bad(t) ? ' q' : ' ghost')} onClick={() => toggle(neg, t.term, `Block in ${target.campaignName}`, 'negative exact')}>{has(neg) ? 'Blocked' : 'Block'}</button>}
+        </>;
+      },
+    },
+  ];
+  const add = (c: QChange, text: string, what: string, to: string) => setChange(qkey(c), { c, text, what, from: 'new', to });
+  const bulk = (sel: Term[], clear: () => void) => {
+    const adds = g ? sel.filter((t) => !exactSet.has(t.term.toLowerCase().trim())) : [];
+    const negs = sel.filter(canNeg);
+    return (
+      <div className="bulkrow">
+        {g && <button type="button" className="sm" disabled={!adds.length} onClick={() => { for (const t of adds) add(kwOf(t)!, t.term, `New exact keyword in ${g.campaignName}`, usd(bidFor(t))); clear(); }}>Add {adds.length} as exact</button>}
+        <button type="button" className="sm ghost" disabled={!negs.length} onClick={() => { for (const t of negs) add(negOf(t), t.term, `Block in ${target.campaignName}`, 'negative exact'); clear(); }}>Block {negs.length}</button>
+      </div>
+    );
+  };
 
   return (
     <div className="sheet" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -47,33 +83,7 @@ export default function TermsSheet({ target, data, settings, info, queue, setCha
           </select></label>
         ) : <p className="note">No live manual keyword campaign for this product yet. Build one on the New campaign tab to add winners there.</p>}
         {!terms.length && <p className="note">No search terms in this date range.</p>}
-        {terms.length > 0 && (
-          <div className="tscroll"><table className="ptable mgr">
-            <thead><tr><th className="l">Search term</th><th>Clicks</th><th>Orders</th><th>Spend</th><th>Sales</th><th>ACOS</th><th>Conv.</th><th>CPC</th><th></th></tr></thead>
-            <tbody>
-              {terms.map((t) => {
-                const text = t.term.toLowerCase().trim();
-                const bid = bidFor(t);
-                const kw: QChange | null = g ? { kind: 'keyword', type: 'adgroup', id: g.id, campaignId: g.campaignId, text, match: 'EXACT', bid } : null;
-                const neg: QChange = { kind: 'negative', type: 'campaign', id: target.campaignId, text, match: 'NEGATIVE_EXACT' };
-                const good = t.orders > 0 && tgt != null && t.acos != null && t.acos <= tgt;
-                const bad = t.orders === 0 && t.spend > 0;
-                return (
-                  <tr key={t.term}>
-                    <td className="l"><div className="kwc">{t.term}{exactSet.has(text) && <small>already an exact keyword</small>}</div></td>
-                    <td className="n">{int(t.clicks)}</td><td className="n">{int(t.orders)}</td><td className="n">{usd(t.spend)}</td><td className="n">{usd(t.sales)}</td>
-                    <td className={'n ' + (good ? 'pos' : t.acos != null && tgt != null && t.acos > tgt ? 'neg' : bad ? 'neg' : '')}>{t.acos == null ? (t.spend ? 'no sales' : '-') : pc(t.acos)}</td>
-                    <td className="n">{pc(t.cvr)}</td><td className="n">{usd(t.cpc)}</td>
-                    <td className="n acts-cell">
-                      {kw && !exactSet.has(text) && <button type="button" className={'sm' + (has(kw) ? ' pri' : good ? ' q' : '')} onClick={() => toggle(kw, t.term, `New exact keyword in ${g!.campaignName}`, usd(bid))}>{has(kw) ? `Added ${usd(bid)}` : `Add exact ${usd(bid)}`}</button>}
-                      {!(t.match.toUpperCase() === 'EXACT' && text === target.text.toLowerCase()) && <button type="button" className={'sm' + (has(neg) ? ' pri' : bad ? ' q' : ' ghost')} onClick={() => toggle(neg, t.term, `Block in ${target.campaignName}`, 'negative exact')}>{has(neg) ? 'Blocked' : 'Block'}</button>}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table></div>
-        )}
+        {terms.length > 0 && <SheetTable<Term> id="terms" cols={cols} rows={terms} rowKey={(t) => t.term} defaultSort={{ k: 'spend', asc: false }} select bulk={bulk} />}
         <p className="note">Green terms sell under your target: add them as exact keywords. Red terms spend without selling: block them. Nothing goes live until you review and apply.</p>
         <div className="acts"><button type="button" className="pri" onClick={onClose}>Done</button></div>
       </div>

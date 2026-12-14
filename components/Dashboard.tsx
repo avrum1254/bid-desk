@@ -2,6 +2,7 @@
 import type { Plan } from '@/lib/plan';
 import { marginOf, tacosTargetOf, targetOf, type ProductInfo, type Settings } from '@/lib/logic';
 import { int, pc, usd } from './fmt';
+import SheetTable, { type Col } from './SheetTable';
 
 type Pick = { id: string; text: string; campaign: string; kind: string; from: number | null; to: number | null; spend: number; why: string };
 
@@ -52,6 +53,29 @@ export default function Dashboard({ plan, settings, info, picks, onOpen, msg }: 
   const tLine = tAcos != null ? H - Math.min(1, tAcos / 100 / 1.5) * (H - 10) : null;
 
   const losing = asins.map((a) => ({ a, m: marginOf(a, settings, info) })).filter((x): x is { a: string; m: number } => x.m != null && x.m < 0);
+  const pickCols: Col<Pick>[] = [
+    { k: 'text', l: 'Keyword or target', left: true, v: (p) => p.text, f: (p) => <div className="kwc">{p.text}<small>{p.campaign}</small></div> },
+    { k: 'from', l: 'Now', v: (p) => p.from, f: (p) => usd(p.from) },
+    { k: 'to', l: 'Suggested', v: (p) => p.to, cls: (p) => (p.kind === 'raise' ? 'pos' : 'neg'), f: (p) => <>{p.kind === 'raise' ? '↑' : '↓'} {usd(p.to)}</> },
+    { k: 'spend', l: 'Spend', v: (p) => p.spend, f: (p) => usd(p.spend) },
+    { k: 'why', l: 'Why', left: true, v: (p) => p.why, cls: () => 'why-cell' },
+  ];
+  type ProdRow = { a: string; name: string; s: number; sp: number; ac: number | null; ta: number | null; t: number | null; tt: number | null; mg: number | null; pr: number | null };
+  const prodRows: ProdRow[] = asins.map((a) => {
+    let s = 0, sp = 0, pp = 0, bs = 0;
+    for (const d of days) { const x = d.asins[a]; if (!x) continue; sp += x.spend; pp += x.ppcSales; if (x.sales != null) { s += x.sales; bs += x.spend; } }
+    const mg = marginOf(a, settings, info);
+    return { a, name: info[a].name, s, sp, ac: pp ? (sp / pp) * 100 : null, ta: s ? (bs / s) * 100 : null, t: mg == null ? null : targetOf(a, mg, settings), tt: tacosTargetOf(a, settings), mg, pr: mg == null ? null : (s * mg) / 100 - bs };
+  });
+  const prodCols: Col<ProdRow>[] = [
+    { k: 'name', l: 'Product', left: true, v: (r) => r.name, f: (r) => <div className="kwc">{r.name}<small>{r.a}</small></div> },
+    { k: 's', l: 'Sales (30d)', v: (r) => r.s, f: (r) => usd(r.s) },
+    { k: 'sp', l: 'Ad spend', v: (r) => r.sp, f: (r) => usd(r.sp) },
+    { k: 'ac', l: 'ACOS', v: (r) => r.ac, cls: (r) => (r.t != null && r.ac != null ? (r.ac > r.t ? 'neg' : 'pos') : ''), f: (r) => <>{pc(r.ac)}{r.t != null && <small> ≤{pc(r.t, 0)}</small>}</> },
+    { k: 'ta', l: 'TACOS', tint: true, v: (r) => r.ta, cls: (r) => (r.tt != null && r.ta != null ? (r.ta > r.tt ? 'neg' : 'pos') : ''), f: (r) => <>{pc(r.ta)}{r.tt != null && <small> ≤{pc(r.tt, 0)}</small>}</> },
+    { k: 'mg', l: 'Margin', v: (r) => r.mg, f: (r) => pc(r.mg) },
+    { k: 'pr', l: 'Profit after ads', v: (r) => r.pr, cls: (r) => (r.pr != null && r.pr < 0 ? 'neg' : ''), f: (r) => usd(r.pr) },
+  ];
   return (
     <section>
       {losing.map(({ a, m }) => {
@@ -100,43 +124,13 @@ export default function Dashboard({ plan, settings, info, picks, onOpen, msg }: 
         {!picks.length ? (
           <p className="note">No bid changes suggested right now. Suggestions come from the targets on your Rules tab, which you can change any time.</p>
         ) : (
-          <div className="tscroll">
-            <table className="ptable">
-              <thead><tr><th className="l">Keyword or target</th><th>Now</th><th>Suggested</th><th>Spend</th><th className="l">Why</th></tr></thead>
-              <tbody>{picks.slice(0, 6).map((p) => (
-                <tr key={p.id}><td className="l"><div className="kwc">{p.text}<small>{p.campaign}</small></div></td><td className="n">{usd(p.from)}</td><td className={'n ' + (p.kind === 'raise' ? 'pos' : 'neg')}>{p.kind === 'raise' ? '↑' : '↓'} {usd(p.to)}</td><td className="n">{usd(p.spend)}</td><td className="l why-cell">{p.why}</td></tr>
-              ))}</tbody>
-            </table>
-          </div>
+          <SheetTable<Pick> id="dash:picks" cols={pickCols} rows={picks} rowKey={(p) => p.id} defaultSort={{ k: 'spend', asc: false }} page={10} />
         )}
       </div>
 
       <div className="pcard">
         <div className="mhead"><h3>Products against your goals</h3><button type="button" onClick={() => onOpen('rules')}>Change goals</button></div>
-        <div className="tscroll">
-          <table className="ptable">
-            <thead><tr><th className="l">Product</th><th>Sales (30d)</th><th>Ad spend</th><th>ACOS</th><th className="tac">TACOS</th><th>Margin</th><th>Profit after ads</th></tr></thead>
-            <tbody>{asins.map((a) => {
-              let s = 0, sp = 0, pp = 0, bs = 0;
-              for (const d of days) { const x = d.asins[a]; if (!x) continue; sp += x.spend; pp += x.ppcSales; if (x.sales != null) { s += x.sales; bs += x.spend; } }
-              const mg = marginOf(a, settings, info);
-              const t = mg == null ? null : targetOf(a, mg, settings);
-              const tt = tacosTargetOf(a, settings);
-              const ac = pp ? (sp / pp) * 100 : null, ta = s ? (bs / s) * 100 : null;
-              const pr = mg == null ? null : (s * mg) / 100 - bs;
-              return (
-                <tr key={a}>
-                  <td className="l"><div className="kwc">{info[a].name}<small>{a}</small></div></td>
-                  <td className="n">{usd(s)}</td><td className="n">{usd(sp)}</td>
-                  <td className={'n ' + (t != null && ac != null ? (ac > t ? 'neg' : 'pos') : '')}>{pc(ac)}{t != null && <small> ≤{pc(t, 0)}</small>}</td>
-                  <td className={'n tac ' + (tt != null && ta != null ? (ta > tt ? 'neg' : 'pos') : '')}>{pc(ta)}{tt != null && <small> ≤{pc(tt, 0)}</small>}</td>
-                  <td className="n">{pc(mg)}</td>
-                  <td className={'n ' + (pr != null && pr < 0 ? 'neg' : '')}>{usd(pr)}</td>
-                </tr>
-              );
-            })}</tbody>
-          </table>
-        </div>
+        <SheetTable<ProdRow> id="dash:products" cols={prodCols} rows={prodRows} rowKey={(p) => p.a} defaultSort={{ k: 's', asc: false }} />
       </div>
     </section>
   );

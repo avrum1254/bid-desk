@@ -1,7 +1,8 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import type { Manager as Data } from '@/lib/manager';
-import { findMoney, kwGroups } from '@/lib/money';
+import { findMoney, kwGroups, type SmartBid } from '@/lib/money';
+import SheetTable, { type Col } from './SheetTable';
 import type { ProductInfo, Settings } from '@/lib/logic';
 import { int, pc, qkey, rangeOf, usd, type QChange, type QItem } from './fmt';
 
@@ -206,29 +207,21 @@ export default function Money({ settings, info, queue, setChange, onBuild }: {
         <h3>Break-even and target bids</h3>
         <p className="note">Break-even is the most a click can cost before you lose money: sales per click times your margin. Target bid aims for your target ACOS. Keywords with few clicks use the product's average.</p>
         {!F.bids.length && <p className="note">Fill in costs and goals to see these.</p>}
-        {F.bids.length > 0 && (
-          <div className="tscroll"><table className="ptable mgr">
-            <thead><tr><th className="l">Keyword or target</th><th>Now</th><th>Break-even</th><th>Target</th><th>Sales / click</th><th>Spend</th><th></th></tr></thead>
-            <tbody>
-              {F.bids.slice(0, more('b', F.bids.length)).map((b) => {
-                const c: QChange = { kind: 'bid', type: b.t.type, id: b.t.id, bid: b.target };
-                const over = b.t.bid != null && b.t.bid > b.breakeven;
-                return (
-                  <tr key={b.t.id}>
-                    <td className="l"><div className="kwc">{b.t.text}<small>{b.t.campaignName}</small></div></td>
-                    <td className={over ? 'neg' : ''}>{usd(b.t.bid)}</td>
-                    <td>{usd(b.breakeven)}</td>
-                    <td><b>{usd(b.target)}</b></td>
-                    <td>{usd(b.spc)}{b.own ? '' : '*'}</td>
-                    <td>{usd(b.t.spend)}</td>
-                    <td>{b.t.bid != null && Math.abs(b.t.bid - b.target) >= 0.02 && <button type="button" className={'sm' + (has(c) ? ' pri' : '')} onClick={() => toggle(c, b.t.text, 'Bid', usd(b.t.bid), usd(b.target))}>{has(c) ? 'Set' : 'Use target'}</button>}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table></div>
-        )}
-        <div className="acts"><More k="b" n={F.bids.length} /></div>
+        {F.bids.length > 0 && (() => {
+          const cOf = (b: SmartBid): QChange => ({ kind: 'bid', type: b.t.type, id: b.t.id, bid: b.target });
+          const differs = (b: SmartBid) => b.t.bid != null && Math.abs(b.t.bid - b.target) >= 0.02;
+          const cols: Col<SmartBid>[] = [
+            { k: 'text', l: 'Keyword or target', left: true, v: (b) => b.t.text, f: (b) => <div className="kwc">{b.t.text}<small>{b.t.campaignName}</small></div> },
+            { k: 'bid', l: 'Now', v: (b) => b.t.bid, cls: (b) => (b.t.bid != null && b.t.bid > b.breakeven ? 'neg' : ''), f: (b) => usd(b.t.bid) },
+            { k: 'breakeven', l: 'Break-even', v: (b) => b.breakeven, f: (b) => usd(b.breakeven) },
+            { k: 'target', l: 'Target', v: (b) => b.target, f: (b) => <b>{usd(b.target)}</b> },
+            { k: 'spc', l: 'Sales / click', v: (b) => b.spc, f: (b) => <>{usd(b.spc)}{b.own ? '' : '*'}</> },
+            { k: 'spend', l: 'Spend', v: (b) => b.t.spend, f: (b) => usd(b.t.spend) },
+            { k: 'act', l: '', fixed: true, v: () => null, f: (b) => (differs(b) ? <button type="button" className={'sm' + (has(cOf(b)) ? ' pri' : '')} onClick={() => toggle(cOf(b), b.t.text, 'Bid', usd(b.t.bid), usd(b.target))}>{has(cOf(b)) ? 'Set' : 'Use target'}</button> : null) },
+          ];
+          return <SheetTable<SmartBid> id="money:bids" cols={cols} rows={F.bids} rowKey={(b) => b.t.id} defaultSort={{ k: 'spend', asc: false }} page={50} select
+            bulk={(sel, clear) => { const d = sel.filter(differs); return <div className="bulkrow"><button type="button" className="sm" disabled={!d.length} onClick={() => { for (const b of d) add(cOf(b), b.t.text, 'Bid', usd(b.t.bid), usd(b.target)); clear(); }}>Use target bid for {d.length}</button></div>; }} />;
+        })()}
         <p className="note">* Not enough clicks yet, so this uses the product's price times its conversion rate. Red means the bid is above break-even.</p>
       </div>
 

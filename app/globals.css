@@ -227,3 +227,48 @@ details.over summary{cursor:pointer;color:var(--mut);font-size:14px}
 .colpick{display:flex;flex-wrap:wrap;gap:6px 14px;padding:10px 0}
 .colpick label{display:flex;align-items:center;gap:6px;font-size:14px;min-height:32px}
 .colgrp{font-weight:600;font-size:12px;color:var(--mut);width:100%;margin-top:6px;text-transform:uppercase;letter-spacing:.03em}
+/* Sheets-style tables: header menus, filter chips, row select, drag to move */
+.sheet.top{z-index:30}
+.colmenu h2{font-size:20px}
+.colmenu h3{font-size:14px;margin:14px 0 6px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.colmenu select{font:inherit;font-size:16px;min-height:44px;width:100%;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);padding:0 10px}
+.condrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.condrow input{flex:1;min-width:90px}
+.vsearch{font:inherit;font-size:16px;width:100%;min-height:40px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);padding:0 10px;margin:4px 0 6px}
+.vlist{max-height:38vh;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:2px 10px}
+.vlist label{display:flex;gap:10px;align-items:center;min-height:40px;border-bottom:1px solid var(--line);font-size:14px}
+.vlist label:last-child{border-bottom:0}
+.vlist input,.colorder input,.rowchk{width:20px;height:20px;flex:none;accent-color:var(--acc)}
+.vlist span{flex:1;word-break:break-word}
+.vlist small{color:var(--mut)}
+.thc{display:flex;align-items:center;gap:2px;justify-content:center}
+th.l .thc{justify-content:flex-start}
+.ptable th .thc button{flex:1}
+.grip{touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;opacity:.75;padding:8px 5px;font-size:15px;line-height:1}
+.grip:active{cursor:grabbing}
+.fico{font-size:11px;opacity:.85}
+.ptable th.filt{background:#3443c4}
+.ptable th.over,.tabs button.over{box-shadow:inset 4px 0 0 #ffd54a}
+.ptable th.drag,.tabs button.drag,.colorder li.drag{opacity:.5}
+.fchips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.fchip{display:inline-flex;align-items:center;border:1px solid var(--acc);border-radius:999px;overflow:hidden;background:var(--soft)}
+.fchip button{border:0;background:transparent;min-height:34px;padding:0 10px;font-size:13px;font-weight:500;border-radius:0}
+.fchip button+button{border-left:1px solid var(--acc);font-weight:700;padding:0 12px}
+.bulkbar{position:sticky;top:104px;z-index:4;background:var(--card);border:2px solid var(--acc);border-radius:14px;padding:10px 12px;margin:6px 0;display:flex;flex-direction:column;gap:8px;box-shadow:0 6px 20px rgba(20,24,80,.15)}
+.bulkhead{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.bulkrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:14px}
+.bulkrow input{width:96px;min-height:38px}
+.bulkrow select{font:inherit;font-size:15px;min-height:38px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);padding:0 8px}
+.rowsel{display:flex;gap:8px;align-items:flex-start}
+.rowsel .grow{flex:1}
+.rowsel .rowchk{margin-top:2px}
+.ptable tr.picked td,.ptable.mgr tr.picked td:first-child{background:light-dark(#e8ebff,#252a5a)}
+.colorder{list-style:none;padding:0;margin:6px 0 10px}
+.colorder li{display:flex;align-items:center;gap:8px;min-height:44px;border-bottom:1px solid var(--line)}
+.colorder li label{flex:1;display:flex;gap:8px;align-items:center;font-size:14px}
+.colorder li.over{box-shadow:inset 0 3px 0 var(--acc)}
+.colorder li button{min-height:34px;padding:0 10px}
+.tabs .grip{margin-right:2px;padding:8px 3px}
+.tabs .tabmv span{display:inline-block;padding:0 6px;font-size:18px;line-height:1}
+.tabs .tabedit{color:var(--mut);font-weight:700;padding:0 12px}
+.tabs.arrange button[role=tab]{background:var(--soft)}

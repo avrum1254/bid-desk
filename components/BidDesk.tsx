@@ -5,6 +5,8 @@ import Manager from './Manager';
 import Dashboard from './Dashboard';
 import Money, { type Prefill } from './Money';
 import NewCampaign from './NewCampaign';
+import { LayoutProvider, useDragOrder, useTabOrder } from './layout';
+import { move, ordered } from '@/lib/sheet';
 import { qkey, type QItem } from './fmt';
 import type { Plan } from '@/lib/plan';
 import { costsOf, marginOf, suggest, type ProductInfo, type ProductStat, type Row, type Settings, type Suggestion } from '@/lib/logic';
@@ -21,6 +23,33 @@ type Data = {
 };
 type Edit = { bid?: number | null; on?: boolean };
 type Tab = 'dash' | 'money' | 'manager' | 'new' | 'ads' | 'changes' | 'products' | 'rules' | 'history';
+const TABS: [Tab, string][] = [['dash', 'Dashboard'], ['money', 'Money finder'], ['manager', 'Campaigns'], ['new', 'New campaign'], ['ads', 'Ads'], ['changes', 'Bid changes'], ['products', 'Costs & margins'], ['rules', 'Rules'], ['history', 'History']];
+
+// Tab bar. Tap ⇄ to arrange: hold ⠿ on a tab and drag it to a new place. The order is saved.
+function Tabs({ tab, setTab }: { tab: Tab; setTab: (t: Tab) => void }) {
+  const [saved, setSaved] = useTabOrder();
+  const [arrange, setArrange] = useState(false);
+  const list = ordered(TABS.map(([k, l]) => ({ k, l })), saved);
+  const keys = list.map((x) => x.k);
+  const drop = (from: string, to: string) => setSaved(move(keys, keys.indexOf(from as Tab), keys.indexOf(to as Tab)));
+  const D = useDragOrder('tabs', drop);
+  return (
+    <div className={'wrap tabs' + (arrange ? ' arrange' : '')} role="tablist">
+      {list.map(({ k, l }, i) => (
+        <button key={k} {...D.attr(k)} role="tab" type="button" aria-selected={tab === k} className={(D.overK === k && D.dragK !== k ? 'over ' : '') + (D.dragK === k ? 'drag' : '')} onClick={() => setTab(k)}>
+          {arrange && <span className="grip" aria-hidden="true" {...D.grip(k)}>⠿</span>}
+          {l}
+          {arrange && <span className="tabmv">
+            <span role="button" tabIndex={0} aria-label={`Move ${l} left`} onClick={(e) => { e.stopPropagation(); if (i > 0) drop(k, keys[i - 1]); }}>‹</span>
+            <span role="button" tabIndex={0} aria-label={`Move ${l} right`} onClick={(e) => { e.stopPropagation(); if (i < keys.length - 1) drop(k, keys[i + 1]); }}>›</span>
+          </span>}
+        </button>
+      ))}
+      <button type="button" className="tabedit" aria-pressed={arrange} aria-label={arrange ? 'Done arranging tabs' : 'Arrange tabs'} onClick={() => setArrange(!arrange)}>{arrange ? 'Done' : '⇄'}</button>
+      {arrange && saved && <button type="button" className="tabedit" onClick={() => setSaved(undefined)}>Reset</button>}
+    </div>
+  );
+}
 type Filter = 'picked' | 'raise' | 'lower' | 'hold' | 'all';
 
 const money = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '-' : (n < 0 ? '−$' : '$') + Math.abs(n).toFixed(2));
@@ -60,6 +89,10 @@ async function api(path: string, init?: RequestInit) {
 }
 
 export default function BidDesk() {
+  return <LayoutProvider><Desk /></LayoutProvider>;
+}
+
+function Desk() {
   const [data, setData] = useState<Data | null>(null);
   const [settings, setSettings] = useState<Settings>({ products: {}, rules: {} });
   const [msg, setMsg] = useState<{ text: string; bad?: boolean } | null>({ text: 'Loading your ad data…' });
@@ -213,11 +246,7 @@ export default function BidDesk() {
         </div>
       </div>
       <nav>
-        <div className="wrap tabs" role="tablist">
-          {([['dash', 'Dashboard'], ['money', 'Money finder'], ['manager', 'Campaigns'], ['new', 'New campaign'], ['ads', 'Ads'], ['changes', 'Bid changes'], ['products', 'Costs & margins'], ['rules', 'Rules'], ['history', 'History']] as [Tab, string][]).map(([k, l]) => (
-            <button key={k} role="tab" type="button" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>
-          ))}
-        </div>
+        <Tabs tab={tab} setTab={setTab} />
       </nav>
       <main className="wrap">
         {msg && <div className="banner" role={msg.bad ? 'alert' : 'status'}>{msg.text}{msg.bad && <><br /><button type="button" onClick={load}>Try again</button></>}</div>}

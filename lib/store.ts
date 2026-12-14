@@ -2,6 +2,7 @@ import { Redis } from '@upstash/redis';
 import { cookies } from 'next/headers';
 import { optionalEnv } from './env';
 import type { Settings } from './logic';
+import { cleanLayout, type Layout } from './sheet';
 
 const SETTINGS_KEY = 'biddesk:settings';
 const HISTORY_KEY = 'biddesk:history';
@@ -151,4 +152,23 @@ export async function storeCheck() {
   const v = await rpc('biddesk_get', { p_key: 'diag' });
   const s = await rpc('biddesk_get', { p_key: 'settings' });
   return { kind: 'supabase', roundTrip: v?.at === at, settingsSaved: s != null, productsWithCogs: s ? Object.values(s.products || {}).filter((p: any) => p?.cogs != null).length : 0 };
+}
+
+// Table and tab layout (column order, hidden columns, sort, filters). Saved in Supabase so it
+// follows you between phone and computer; with no store set up, the browser keeps it.
+export async function readLayout(): Promise<Layout | null> {
+  if (supa()) return cleanLayout(await rpc('biddesk_get', { p_key: 'layout' }));
+  const r = redis();
+  if (r) return cleanLayout(await r.get('biddesk:layout'));
+  return null;
+}
+
+export async function writeLayout(x: unknown): Promise<Layout | null> {
+  const raw = JSON.stringify(x ?? null);
+  if (raw.length > 200_000) throw new Error('That layout is too big to save.');
+  const c = cleanLayout(x);
+  if (supa()) { await rpc('biddesk_put', { p_key: 'layout', p_value: c }); return c; }
+  const r = redis();
+  if (r) { await r.set('biddesk:layout', c); return c; }
+  return null;
 }

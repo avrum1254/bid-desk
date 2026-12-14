@@ -1,14 +1,13 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
+import SheetTable, { type Col } from './SheetTable';
 import type { Camp, Group, Manager as Data, Place, PlaceKey, Prod, Target, Term } from '@/lib/manager';
 import { marginOf, suggest, tacosTargetOf, targetOf, type ProductInfo, type Row, type Settings } from '@/lib/logic';
 import TermsSheet, { termsFor } from './TermsSheet';
 import { int, num2, numOrNull, pc, qkey, rangeOf, usd, type QChange, type QItem } from './fmt';
 
 type Level = 'campaigns' | 'groups' | 'targets' | 'terms' | 'places' | 'products';
-type Col<T> = { k: string; l: string; v: (r: T) => number | string | null; f?: (r: T) => React.ReactNode; left?: boolean; tint?: boolean; opt?: boolean; g?: string };
 type MM = { impressions: number; clicks: number; ctr: number | null; spend: number; cpc: number | null; orders: number; units: number; sales: number; acos: number | null; roas: number | null; cvr: number | null; sameSales: number | null; sameOrders: number | null; ntbOrders: number | null; ntbSales: number | null };
-const COLS_KEY = 'bd_cols_v1';
 
 const LEVELS: [Level, string][] = [['campaigns', 'Campaigns'], ['groups', 'Ad groups'], ['targets', 'Keywords & targets'], ['terms', 'Search terms'], ['places', 'Placements'], ['products', 'Products']];
 const PRESETS: [number, string][] = [[7, '7 days'], [14, '14 days'], [30, '30 days'], [60, '60 days'], [90, '90 days']];
@@ -70,6 +69,32 @@ function placeCols(k: PlaceKey, acosTarget: (r: Camp) => number | null): Col<Cam
   ];
 }
 
+
+type Mode = 'set' | 'up' | 'down';
+const newVal = (cur: number, mode: Mode, v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round((mode === 'set' ? v : cur * (1 + (mode === 'up' ? v : -v) / 100)) * 100) / 100));
+
+// One row of the bulk bar: set to an amount, or raise or lower by a percent.
+function BulkAmount({ what, n, money = true, pctOnly = false, onGo }: { what: string; n: number; money?: boolean; pctOnly?: boolean; onGo: (mode: Mode, v: number) => void }) {
+  const [mode, setMode] = useState<Mode>('set');
+  const [v, setV] = useState('');
+  const num = Number(v);
+  const ok = v.trim() !== '' && Number.isFinite(num) && num >= 0;
+  return (
+    <div className="bulkrow">
+      <span>{what}</span>
+      {!pctOnly && (
+        <select value={mode} onChange={(e) => setMode(e.target.value as Mode)} aria-label={`${what}: how`}>
+          <option value="set">set to {money ? '$' : '%'}</option>
+          <option value="up">raise by %</option>
+          <option value="down">lower by %</option>
+        </select>
+      )}
+      <input type="number" inputMode="decimal" min="0" step={money && mode === 'set' ? '0.01' : '1'} value={v} onChange={(e) => setV(e.target.value)} aria-label={`${what} amount`} placeholder={mode === 'set' && money ? '0.75' : '10'} />
+      <button type="button" className="sm" disabled={!ok} onClick={() => { onGo(mode, num); setV(''); }}>Add {n} to review</button>
+    </div>
+  );
+}
+
 export default function Manager({ settings, info, queue, setChange }: { settings: Settings; info: Record<string, ProductInfo>; queue: Record<string, QItem>; setChange: (key: string, item: QItem | null) => void }) {
   const [days, setDays] = useState(30);
   const [range, setRange] = useState(rangeOf(30));
@@ -79,15 +104,9 @@ export default function Manager({ settings, info, queue, setChange }: { settings
   const [q, setQ] = useState('');
   const [termsOf, setTermsOf] = useState<Target | null>(null);
   const [active, setActive] = useState(true);
-  const [sort, setSort] = useState<{ k: string; asc: boolean }>({ k: 'spend', asc: false });
   const [data, setData] = useState<Data | null>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const [picking, setPicking] = useState(false);
-  const [colPref, setColPref] = useState<Record<string, Record<string, boolean>>>({});
-  useEffect(() => { try { setColPref(JSON.parse(localStorage.getItem(COLS_KEY) || '{}')); } catch { /* ignore */ } }, []);
-  const setCol = (k: string, on: boolean) => setColPref((p) => { const n = { ...p, [level]: { ...(p[level] || {}), [k]: on } }; try { localStorage.setItem(COLS_KEY, JSON.stringify(n)); } catch { /* ignore */ } return n; });
-  const resetCols = () => setColPref((p) => { const n = { ...p }; delete n[level]; try { localStorage.setItem(COLS_KEY, JSON.stringify(n)); } catch { /* ignore */ } return n; });
   const cpcGoal = settings.rules?.targetCpc ?? null;
 
   async function load(fresh = false) {
@@ -142,6 +161,16 @@ export default function Manager({ settings, info, queue, setChange }: { settings
   }
 
   const prodName = (a: string) => info[a]?.name || a;
+  const R = settings.rules || {};
+  const setState = (items: { type: 'keyword' | 'target' | 'campaign'; id: string; state: string; text: string }[], to: 'PAUSED' | 'ENABLED') => {
+    for (const x of items) if (x.state === 'ENABLED' || x.state === 'PAUSED') queueIt({ kind: 'state', type: x.type, id: x.id, state: to }, x.text, 'Status', x.state.toLowerCase(), to.toLowerCase(), x.state === to);
+  };
+  const stateBtns = (items: { type: 'keyword' | 'target' | 'campaign'; id: string; state: string; text: string }[], clear: () => void) => (
+    <div className="bulkrow">
+      <button type="button" className="sm" onClick={() => { setState(items, 'PAUSED'); clear(); }}>Pause {items.length}</button>
+      <button type="button" className="sm ghost" onClick={() => { setState(items, 'ENABLED'); clear(); }}>Turn on {items.length}</button>
+    </div>
+  );
 
   // Build rows and columns for the chosen level.
   const table = useMemo(() => {
@@ -165,7 +194,14 @@ export default function Manager({ settings, info, queue, setChange }: { settings
         { k: 'serving', l: 'Delivery', opt: true, v: (r) => r.serving, f: (r) => r.serving.replace(/^CAMPAIGN_/, '').replace(/_/g, ' ').toLowerCase() || '-' },
         { k: 'usage', l: 'Budget used by midday', opt: true, v: (r) => r.usageAvg, f: (r) => (r.usageAvg == null ? '-' : <span className={r.outDays >= 3 ? 'neg' : ''}>{pc(r.usageAvg, 0)}{r.outDays ? <small> out {r.outDays}d</small> : null}</span>) },
       ];
-      return { rows, cols, key: (r: Camp) => r.id };
+      const bulk = (sel: Camp[], clear: () => void) => (
+        <>
+          {stateBtns(sel.map((r) => ({ type: 'campaign' as const, id: r.id, state: r.state, text: r.name })), clear)}
+          <BulkAmount what="Daily budget" n={sel.filter((r) => r.budget != null).length} onGo={(m, v) => { for (const r of sel) { if (r.budget == null) continue; const b = newVal(r.budget, m, v, 1, 1000000); queueIt({ kind: 'budget', type: 'campaign', id: r.id, budget: b }, r.name, 'Daily budget', usd(r.budget), usd(b), Math.abs(b - r.budget) < 0.005); } clear(); }} />
+          <BulkAmount what="Top of search +%" n={sel.length} money={false} onGo={(m, v) => { for (const r of sel) { const p = Math.round(newVal(r.tosPct, m, v, 0, 900)); queueIt({ kind: 'placement', type: 'campaign', id: r.id, placement: 'PLACEMENT_TOP', pct: p }, r.name, 'Top of search %', r.tosPct + '%', p + '%', p === r.tosPct); } clear(); }} />
+        </>
+      );
+      return { rows, cols, key: (r: Camp) => r.id, bulk };
     }
     if (level === 'groups') {
       const rows = data.groups.filter((r) => match(r.name + ' ' + r.campaignName) && (!camp || r.campaignId === camp.id) && live(r.state));
@@ -176,7 +212,7 @@ export default function Manager({ settings, info, queue, setChange }: { settings
         { k: 'prod', l: 'Products', v: (r) => r.asins.join(','), f: (r) => r.asins.map(prodName).join(', ') || '-' },
         ...metricCols<Group>((r) => target(r.asins), cpcGoal),
       ];
-      return { rows, cols, key: (r: Group) => r.id };
+      return { rows, cols, key: (r: Group) => r.id, bulk: null };
     }
     if (level === 'targets') {
       const rows = data.targets.filter((r) => match(r.text + ' ' + r.campaignName + ' ' + r.adGroupName) && (!camp || r.campaignId === camp.id) && (!group || r.adGroupId === group.id) && live(r.state));
@@ -202,7 +238,22 @@ export default function Manager({ settings, info, queue, setChange }: { settings
         ...metricCols<Target>((r) => target(r.asins.map((a) => a[0])), cpcGoal),
         { k: 'serving', l: 'Delivery', opt: true, v: (r) => r.serving, f: (r) => r.serving.replace(/_/g, ' ').toLowerCase() || '-' },
       ];
-      return { rows, cols, key: (r: Target) => r.id };
+      const lo = Math.max(0.02, R.minBid ?? 0.02), hi = Math.min(100, R.maxBid ?? 100);
+      const bulk = (sel: Target[], clear: () => void) => {
+        const withBid = sel.filter((r) => r.bid != null);
+        const sugs = withBid.map((r) => ({ r, s: suggest(asRow(r), settings, info) })).filter(({ r, s }) => s.bid != null && (s.kind === 'raise' || s.kind === 'lower') && Math.abs(s.bid - r.bid!) >= 0.01);
+        return (
+          <>
+            {stateBtns(sel.map((r) => ({ type: r.type, id: r.id, state: r.state, text: r.text })), clear)}
+            <BulkAmount what="Bid" n={withBid.length} onGo={(m, v) => { for (const r of withBid) { const b = newVal(r.bid!, m, v, lo, hi); queueIt({ kind: 'bid', type: r.type, id: r.id, bid: b }, r.text, 'Bid', usd(r.bid), usd(b), Math.abs(b - r.bid!) < 0.005); } clear(); }} />
+            <div className="bulkrow">
+              <button type="button" className="sm ghost" disabled={!sugs.length} onClick={() => { for (const { r, s } of sugs) queueIt({ kind: 'bid', type: r.type, id: r.id, bid: s.bid! }, r.text, 'Bid', usd(r.bid), usd(s.bid), false); clear(); }}>Use suggested bids ({sugs.length})</button>
+              {(R.minBid != null || R.maxBid != null) && <small className="mut">Bids stay between {usd(lo)} and {usd(hi)}, from your Rules.</small>}
+            </div>
+          </>
+        );
+      };
+      return { rows, cols, key: (r: Target) => r.id, bulk };
     }
     if (level === 'terms') {
       const rows = data.terms.filter((r) => match(r.term + ' ' + r.keyword + ' ' + r.campaignName) && (!camp || r.campaignId === camp.id));
@@ -210,7 +261,24 @@ export default function Manager({ settings, info, queue, setChange }: { settings
         { k: 'term', l: 'Customer search term', left: true, v: (r) => r.term, f: (r) => <div className="kwc">{r.term}<small>{r.keyword}{r.match ? ' · ' + r.match.toLowerCase() : ''} · {r.campaignName}</small></div> },
         ...metricCols<Term>((r) => { const g = data.groups.find((x) => x.id === r.adGroupId); return g ? target(g.asins) : null; }, cpcGoal),
       ];
-      return { rows, cols, key: (r: Term) => r.campaignId + r.adGroupName + r.keyword + r.term };
+      const block = (sel: Term[], match: 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE') => {
+        const seen = new Set<string>();
+        for (const r of sel) {
+          const text = r.term.toLowerCase().replace(/\s+/g, ' ').trim();
+          const c: QChange = { kind: 'negative', type: 'campaign', id: r.campaignId, text, match };
+          if (!text || seen.has(qkey(c))) continue;
+          seen.add(qkey(c));
+          setChange(qkey(c), { c, text: r.term, what: `Block in ${r.campaignName}`, from: 'new', to: match === 'NEGATIVE_EXACT' ? 'negative exact' : 'negative phrase' });
+        }
+      };
+      const bulk = (sel: Term[], clear: () => void) => (
+        <div className="bulkrow">
+          <button type="button" className="sm" onClick={() => { block(sel, 'NEGATIVE_EXACT'); clear(); }}>Block {sel.length} as negative exact</button>
+          <button type="button" className="sm ghost" onClick={() => { block(sel, 'NEGATIVE_PHRASE'); clear(); }}>As negative phrase</button>
+          <small className="mut">Each one is blocked in its own campaign.</small>
+        </div>
+      );
+      return { rows, cols, key: (r: Term) => r.campaignId + r.adGroupName + r.keyword + r.term, bulk };
     }
     if (level === 'places') {
       const rows = data.places.filter((r) => match(r.campaignName + ' ' + r.placement) && (!camp || r.campaignId === camp.id));
@@ -222,7 +290,20 @@ export default function Manager({ settings, info, queue, setChange }: { settings
         },
         ...metricCols<Place>((r) => { const c = data.campaigns.find((x) => x.id === r.campaignId); return c ? target(c.asins) : null; }, cpcGoal),
       ];
-      return { rows, cols, key: (r: Place) => r.campaignId + r.placement };
+      const bulk = (sel: Place[], clear: () => void) => (
+        <BulkAmount what="Bid +%" n={sel.length} money={false} onGo={(m, v) => {
+          for (const r of sel) {
+            const c = data.campaigns.find((x) => x.id === r.campaignId); const code = (r.code || PL_CODE[r.placement]) as 'PLACEMENT_TOP' | 'PLACEMENT_PRODUCT_PAGE' | 'PLACEMENT_REST_OF_SEARCH';
+            if (!c || !code) continue;
+            const cur = code === 'PLACEMENT_TOP' ? c.tosPct : code === 'PLACEMENT_PRODUCT_PAGE' ? c.ppPct : c.rosPct;
+            const name = code === 'PLACEMENT_TOP' ? 'Top of search %' : code === 'PLACEMENT_PRODUCT_PAGE' ? 'Product pages %' : 'Rest of search %';
+            const p = Math.round(newVal(cur, m, v, 0, 900));
+            queueIt({ kind: 'placement', type: 'campaign', id: c.id, placement: code, pct: p }, c.name, name, cur + '%', p + '%', p === cur);
+          }
+          clear();
+        }} />
+      );
+      return { rows, cols, key: (r: Place) => r.campaignId + r.placement, bulk };
     }
     const rows = data.products.filter((r) => match(r.asin + ' ' + r.sku + ' ' + prodName(r.asin)));
     const cols: Col<Prod>[] = [
@@ -243,23 +324,8 @@ export default function Manager({ settings, info, queue, setChange }: { settings
       },
       ...metricCols<Prod>((r) => { const mg = marginOf(r.asin, settings, info); return mg == null ? null : targetOf(r.asin, mg, settings); }, cpcGoal),
     ];
-    return { rows, cols, key: (r: Prod) => r.asin };
+    return { rows, cols, key: (r: Prod) => r.asin, bulk: null };
   }, [data, level, camp, group, q, active, settings, info, queue]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const shown = useMemo(() => (table ? (table.cols as Col<any>[]).filter((c, i) => i === 0 || (colPref[level]?.[c.k] ?? !c.opt)) : []), [table, colPref, level]);
-
-  const sorted = useMemo(() => {
-    if (!table) return [];
-    const col = (table.cols as Col<any>[]).find((c) => c.k === sort.k) || (table.cols as Col<any>[]).find((c) => c.k === 'spend')!;
-    return [...(table.rows as any[])].sort((a, b) => {
-      const x = col.v(a), y = col.v(b);
-      if (x == null && y == null) return 0;
-      if (x == null) return 1;
-      if (y == null) return -1;
-      const d = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y));
-      return sort.asc ? d : -d;
-    });
-  }, [table, sort]);
 
   const tot = useMemo(() => {
     if (!data) return null;
@@ -293,57 +359,34 @@ export default function Manager({ settings, info, queue, setChange }: { settings
       <div className="levels" role="tablist" aria-label="Level">
         {LEVELS.map(([k, l]) => <button key={k} role="tab" type="button" aria-selected={level === k} onClick={() => setLevel(k)}>{l}</button>)}
       </div>
-      <div className="filters">
-        {(camp || group) && (
-          <div className="crumbs">
-            <button type="button" onClick={() => { setCamp(null); setGroup(null); }}>All campaigns</button>
-            {camp && <><span>›</span><button type="button" onClick={() => setGroup(null)}>{camp.name}</button></>}
-            {group && <><span>›</span><b>{group.name}</b></>}
-          </div>
-        )}
-        <input type="search" placeholder="Search names, keywords, terms" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search" />
-        {level !== 'terms' && level !== 'places' && level !== 'products' && <label className="chk"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />Only enabled</label>}
-        <button type="button" className="sm ghost" aria-expanded={picking} onClick={() => setPicking(!picking)}>Columns ({Math.max(0, shown.length - 1)})</button>
-      </div>
-      {picking && table && (
-        <div className="pcard tight">
-          <div className="colpick">
-            {(table.cols as Col<any>[]).slice(1).map((c, i, a) => (
-              <span key={c.k} style={{ display: 'contents' }}>
-                {c.g && c.g !== a[i - 1]?.g && <span className="colgrp">{c.g}</span>}
-                {!c.g && a[i - 1]?.g && <span className="colgrp">More</span>}
-                <label><input type="checkbox" checked={colPref[level]?.[c.k] ?? !c.opt} onChange={(e) => setCol(c.k, e.target.checked)} />{c.l}</label>
-              </span>
-            ))}
-          </div>
-          <button type="button" className="sm ghost" onClick={resetCols}>Back to the usual columns</button> <button type="button" className="sm" onClick={() => setPicking(false)}>Done</button>
-          {level === 'terms' && <p className="note">Amazon doesn't report top of search for single search terms, so there is no top of search column here.</p>}
-          {level === 'groups' && <p className="note">Amazon doesn't report top of search or placements for ad groups. See them per campaign, keyword and target.</p>}
+      {(camp || group) && (
+        <div className="crumbs">
+          <button type="button" onClick={() => { setCamp(null); setGroup(null); }}>All campaigns</button>
+          {camp && <><span>›</span><button type="button" onClick={() => setGroup(null)}>{camp.name}</button></>}
+          {group && <><span>›</span><b>{group.name}</b></>}
         </div>
       )}
-
       {err && <div className="banner" role="alert">{err}<br /><button type="button" onClick={() => load(true)}>Try again</button></div>}
       {!data && !err && <p className="note">Loading campaigns, ad groups, keywords, search terms and placements…</p>}
       {table && (
-        <div className="pcard tight">
-          <div className="tscroll">
-            <table className="ptable mgr">
-              <thead><tr>{shown.map((c) => (
-                <th key={c.k} className={(c.left ? 'l ' : '') + (c.tint ? 'tac' : '') + (sort.k === c.k ? ' sorted' : '')} aria-sort={sort.k === c.k ? (sort.asc ? 'ascending' : 'descending') : 'none'}>
-                  <button type="button" onClick={() => setSort({ k: c.k, asc: sort.k === c.k ? !sort.asc : false })}>{c.l}{sort.k === c.k ? (sort.asc ? ' ▲' : ' ▼') : ''}</button>
-                </th>
-              ))}</tr></thead>
-              <tbody>
-                {sorted.slice(0, 500).map((r: any) => (
-                  <tr key={(table.key as any)(r)}>
-                    {shown.map((c) => <td key={c.k} className={(c.left ? 'l ' : 'n ') + (c.tint ? 'tac ' : '') + (sort.k === c.k ? 'sorted' : '')}>{c.f ? c.f(r) : String(c.v(r) ?? '-')}</td>)}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="pager">{sorted.length ? `1–${Math.min(500, sorted.length)} of ${sorted.length.toLocaleString('en-US')}` : 'Nothing matches.'} · {data?.start} to {data?.end}</div>
-        </div>
+        <SheetTable<any>
+          id={'mgr:' + level}
+          cols={table.cols as Col<any>[]}
+          rows={table.rows as any[]}
+          rowKey={table.key as (r: any) => string}
+          defaultSort={{ k: 'spend', asc: false }}
+          select={table.bulk != null}
+          bulk={table.bulk ?? undefined}
+          tools={<>
+            <input type="search" placeholder="Search names, keywords, terms" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search" />
+            {level !== 'terms' && level !== 'places' && level !== 'products' && <label className="chk"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />Only enabled</label>}
+          </>}
+          pickerNote={<>
+            {level === 'terms' && <p className="note">Amazon doesn't report top of search for single search terms, so there is no top of search column here.</p>}
+            {level === 'groups' && <p className="note">Amazon doesn't report top of search or placements for ad groups. See them per campaign, keyword and target.</p>}
+          </>}
+          footer={<> · {data?.start} to {data?.end}</>}
+        />
       )}
       {termsOf && data && <TermsSheet target={termsOf} data={data} settings={settings} info={info} queue={queue} setChange={setChange} onClose={() => setTermsOf(null)} />}
     </section>
