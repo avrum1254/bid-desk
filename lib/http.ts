@@ -1,0 +1,8 @@
+import { NextResponse } from 'next/server';
+import { AgentCentralError } from './agentcentral';
+
+export function fail(e: unknown) {
+  if (e instanceof AgentCentralError) return NextResponse.json({ error: { code: e.code, message: e.message } }, { status: e.code === 'wrong_profile' ? 409 : 502 });
+  const msg = (e as Error)?.message || 'Something went wrong.';
+  return NextResponse.json({ error: { code: 'server_error', message: msg } }, { status: 500 });
+}
