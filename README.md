@@ -20,7 +20,10 @@ For each keyword: sales per click × target ACOS = the most you can pay per clic
    - `SESSION_SECRET`: a long random string. One way to make it: `openssl rand -base64 48`.
    - `AGENT_CENTRAL_API_KEY`: your `ac_live_` key from the agentcentral dashboard Keys tab.
    - `ALLOWED_ADS_PROFILE_ID`: `1324321828767311`. The app refuses to read or change anything if the key points at another ad account.
-3. Optional: add Upstash Redis from the Vercel Marketplace (free tier). It sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`, which keep your margins, rules and change history across phones. Without it, margins and rules stay on each phone and there's no history.
+3. Storage for margins, rules and change history (optional, but needed for history):
+   - **Supabase:** run `supabase/schema.sql` in your Supabase project's SQL editor, then add `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` (Project Settings > API) to Vercel.
+   - **Or Upstash Redis** from the Vercel Marketplace, which sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`.
+   - With neither, margins and rules stay on each phone and there's no history.
 4. Deploy, open the site on your phone, sign in, and use Share > Add to Home Screen.
 
 Keys go into Vercel only. Never commit them.

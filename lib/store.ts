@@ -13,7 +13,26 @@ function redis(): Redis | null {
   return url && token ? new Redis({ url, token }) : null;
 }
 
-export const hasStore = () => redis() != null;
+// Supabase, if set, is used first. It talks to Supabase's REST API with a server-only key.
+function supa(): { url: string; key: string } | null {
+  const url = optionalEnv('SUPABASE_URL') || optionalEnv('NEXT_PUBLIC_SUPABASE_URL');
+  const key = optionalEnv('SUPABASE_SERVICE_ROLE_KEY');
+  return url && key ? { url: url.replace(/\/$/, ''), key } : null;
+}
+
+async function sb(path: string, init: RequestInit = {}) {
+  const c = supa()!;
+  const r = await fetch(`${c.url}/rest/v1/${path}`, {
+    ...init,
+    cache: 'no-store',
+    headers: { apikey: c.key, Authorization: `Bearer ${c.key}`, 'content-type': 'application/json', ...(init.headers || {}) },
+  });
+  if (!r.ok) throw new Error(`Supabase ${r.status}: ${(await r.text()).slice(0, 200)}. Check that the tables in the README exist.`);
+  const t = await r.text();
+  return t ? JSON.parse(t) : null;
+}
+
+export const hasStore = () => supa() != null || redis() != null;
 
 const empty = (): Settings => ({ products: {}, rules: {} });
 
@@ -48,6 +67,10 @@ function numOrNull(v: unknown, lo: number, hi: number): number | null {
 }
 
 export async function readSettings(): Promise<Settings> {
+  if (supa()) {
+    const rows = await sb(`biddesk_kv?key=eq.settings&select=value`);
+    return clean(rows?.[0]?.value ?? null);
+  }
   const r = redis();
   if (r) return clean(await r.get(SETTINGS_KEY));
   const raw = (await cookies()).get(SETTINGS_COOKIE)?.value;
@@ -60,6 +83,10 @@ export async function readSettings(): Promise<Settings> {
 
 export async function writeSettings(s: unknown): Promise<Settings> {
   const c = clean(s);
+  if (supa()) {
+    await sb('biddesk_kv?on_conflict=key', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates' }, body: JSON.stringify({ key: 'settings', value: c }) });
+    return c;
+  }
   const r = redis();
   if (r) await r.set(SETTINGS_KEY, c);
   else (await cookies()).set(SETTINGS_COOKIE, JSON.stringify(c), { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/', maxAge: 60 * 60 * 24 * 365 });
@@ -74,6 +101,10 @@ export type HistoryEntry = {
 };
 
 export async function addHistory(h: HistoryEntry) {
+  if (supa()) {
+    await sb('biddesk_history', { method: 'POST', body: JSON.stringify({ at: h.at, entry: h }) });
+    return;
+  }
   const r = redis();
   if (!r) return;
   await r.lpush(HISTORY_KEY, JSON.stringify(h));
@@ -81,6 +112,10 @@ export async function addHistory(h: HistoryEntry) {
 }
 
 export async function readHistory(): Promise<HistoryEntry[] | null> {
+  if (supa()) {
+    const rows = await sb('biddesk_history?select=entry&order=at.desc&limit=50');
+    return (rows || []).map((x: any) => x.entry as HistoryEntry);
+  }
   const r = redis();
   if (!r) return null;
   const list = await r.lrange(HISTORY_KEY, 0, 49);

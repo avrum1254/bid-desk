@@ -234,7 +234,7 @@ export default function BidDesk() {
                 </div>
               );
             })}
-            {!data.store && <p className="note">Margins and rules are saved on this phone only. Add Upstash Redis in Vercel to keep them everywhere and to keep a history.</p>}
+            {!data.store && <p className="note">Margins and rules are saved on this phone only. Connect Supabase or Upstash Redis in Vercel to keep them everywhere and to keep a history.</p>}
           </section>
         )}
 
@@ -342,7 +342,7 @@ function History() {
   useEffect(() => { api('/api/history').then((j) => setH(j.history)).catch((e) => setErr(e.message)); }, []);
   if (err) return <p className="err">{err}</p>;
   if (h === undefined) return <p className="note" style={{ marginTop: 14 }}>Loading…</p>;
-  if (h === null) return <p className="note" style={{ marginTop: 14 }}>History needs Upstash Redis connected in Vercel.</p>;
+  if (h === null) return <p className="note" style={{ marginTop: 14 }}>History needs Supabase or Upstash Redis connected in Vercel.</p>;
   if (!h.length) return <p className="note" style={{ marginTop: 14 }}>No bid changes applied yet.</p>;
   return (
     <section style={{ marginTop: 10 }}>
