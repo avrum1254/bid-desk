@@ -48,12 +48,40 @@ export type Rules = {
 
 export type Settings = { products: Record<string, ProductSetting>; rules: Rules };
 
+// Per-unit price and Amazon fees found automatically (Sellerboard). cogs is Sellerboard's
+// product cost, used only until the user types their own.
+export type AutoCost = { units: number; price: number; fba: number; referralPct: number; storage: number; other: number; cogs: number; from: string };
+
 export type ProductInfo = {
   name: string;
-  margin: number;
+  margin: number | null;
   isDefault: boolean; // true: used until the user types their own margin
   source: string;
+  auto?: AutoCost;
 };
+
+export type Costs = {
+  price: number | null; priceAuto: boolean;
+  cogs: number | null; cogsAuto: boolean;
+  fees: number | null; feesAuto: boolean;
+  parts: { fba: number; referral: number; storage: number; other: number } | null;
+  profit: number | null; // per unit, before ads
+  margin: number | null; // % of price, before ads
+};
+
+// Price and fees come in automatically; typed numbers replace them.
+export function costsOf(p: ProductSetting | undefined, auto?: AutoCost): Costs {
+  const tp = num(p?.price), tc = num(p?.cogs), tf = num(p?.fees);
+  const price = tp ?? auto?.price ?? null;
+  const parts = auto && price != null
+    ? { fba: auto.fba, referral: Math.round(price * auto.referralPct) / 100, storage: auto.storage, other: auto.other }
+    : null;
+  const fees = tf ?? (parts ? Math.round((parts.fba + parts.referral + parts.storage + parts.other) * 100) / 100 : null);
+  const cogs = tc ?? auto?.cogs ?? null;
+  const profit = price != null && cogs != null && fees != null ? Math.round((price - cogs - fees) * 100) / 100 : null;
+  const margin = profit != null && price! > 0 ? Math.round((profit / price!) * 1000) / 10 : null;
+  return { price, priceAuto: tp == null && price != null, cogs, cogsAuto: tc == null && cogs != null, fees, feesAuto: tf == null && fees != null, parts: tf == null ? parts : null, profit, margin };
+}
 
 export type Suggestion =
   | { kind: 'off' | 'need'; why: string; bid?: undefined; pr?: Blend }
@@ -92,12 +120,12 @@ export function tacosTargetOf(asin: string, settings: Settings): number | null {
 }
 
 export function marginOf(asin: string, settings: Settings, info: Record<string, ProductInfo>): number | null {
-  const fromCost = costMargin(settings.products[asin]);
+  const fromCost = costsOf(settings.products[asin], info[asin]?.auto).margin;
   if (fromCost != null) return fromCost;
   const own = num(settings.products[asin]?.margin);
   if (own != null) return own;
   const d = info[asin];
-  return d && d.isDefault ? d.margin : null;
+  return d && d.isDefault && d.margin != null ? d.margin : null;
 }
 
 export function rulesReady(r: Rules) {

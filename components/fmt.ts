@@ -19,6 +19,9 @@ export type QChange =
   | { kind: 'bid'; type: 'keyword' | 'target'; id: string; bid: number }
   | { kind: 'state'; type: 'keyword' | 'target' | 'campaign'; id: string; state: 'ENABLED' | 'PAUSED' }
   | { kind: 'budget'; type: 'campaign'; id: string; budget: number }
-  | { kind: 'placement'; type: 'campaign'; id: string; placement: 'PLACEMENT_TOP' | 'PLACEMENT_PRODUCT_PAGE' | 'PLACEMENT_REST_OF_SEARCH'; pct: number };
+  | { kind: 'placement'; type: 'campaign'; id: string; placement: 'PLACEMENT_TOP' | 'PLACEMENT_PRODUCT_PAGE' | 'PLACEMENT_REST_OF_SEARCH'; pct: number }
+  | { kind: 'keyword'; type: 'adgroup'; id: string; campaignId: string; text: string; match: 'EXACT' | 'PHRASE' | 'BROAD'; bid: number }
+  | { kind: 'negative'; type: 'campaign'; id: string; text: string; match: 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE' };
 export type QItem = { c: QChange; text: string; what: string; from: string; to: string };
-export const qkey = (c: QChange) => (c.kind === 'placement' ? `placement:${c.id}:${c.placement}` : `${c.kind}:${c.id}`);
+export const qkey = (c: QChange) =>
+  c.kind === 'placement' ? `placement:${c.id}:${c.placement}` : c.kind === 'keyword' || c.kind === 'negative' ? `${c.kind}:${c.id}:${c.match}:${c.text.replace(/\s+/g, ' ').trim().toLowerCase()}` : `${c.kind}:${c.id}`;

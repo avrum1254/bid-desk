@@ -7,7 +7,7 @@ type Pick = { id: string; text: string; campaign: string; kind: string; from: nu
 
 // Home screen: the headline numbers for the last 30 days against the user's targets,
 // a daily chart, and the bid changes waiting for review.
-export default function Dashboard({ plan, settings, info, picks, onOpen, msg }: { plan: Plan | null; settings: Settings; info: Record<string, ProductInfo>; picks: Pick[]; onOpen: (tab: 'changes' | 'manager' | 'rules') => void; msg: string }) {
+export default function Dashboard({ plan, settings, info, picks, onOpen, msg }: { plan: Plan | null; settings: Settings; info: Record<string, ProductInfo>; picks: Pick[]; onOpen: (tab: 'changes' | 'manager' | 'rules' | 'money' | 'products') => void; msg: string }) {
   const R = settings.rules || {};
   const asins = Object.keys(info);
   const days = plan ? plan.days.slice(-30) : [];
@@ -51,8 +51,22 @@ export default function Dashboard({ plan, settings, info, picks, onOpen, msg }: 
   const acosPts = series.map((s, i) => (s.ppc ? `${i * bw + bw / 2},${H - Math.min(1, s.spend / s.ppc / 1.5) * (H - 10)}` : null)).filter(Boolean).join(' ');
   const tLine = tAcos != null ? H - Math.min(1, tAcos / 100 / 1.5) * (H - 10) : null;
 
+  const losing = asins.map((a) => ({ a, m: marginOf(a, settings, info) })).filter((x): x is { a: string; m: number } => x.m != null && x.m < 0);
   return (
     <section>
+      {losing.map(({ a, m }) => {
+        const price = settings.products[a]?.price;
+        return (
+          <div className="alarm" role="alert" key={a}>
+            <b>{info[a]?.name || a} loses money before ads.</b> Margin is {pc(m)}{price ? `, about ${usd((price * m) / 100)} per unit` : ''}, so every ad sale adds to the loss.{' '}
+            <button type="button" className="sm" onClick={() => onOpen('products')}>Check its costs</button>
+          </div>
+        );
+      })}
+      <div className="money-cta">
+        <div><b>Money finder</b><span>Search terms to add, spend to cut, budgets to fix and break-even bids, ready to apply.</span></div>
+        <button type="button" className="pri" onClick={() => onOpen('money')}>Open</button>
+      </div>
       <div className="tiles six dash">
         {tiles.map((t) => (
           <div className="tile big" key={t.l}><div className="tl">{t.l}</div><div className={'tv' + (t.bad ? ' neg' : '')}>{plan ? t.v : '-'}</div>{t.sub && plan && <div className={'ts' + (t.bad ? ' neg' : '')}>{t.sub}</div>}</div>

@@ -3,9 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AdsTab from './AdsTab';
 import Manager from './Manager';
 import Dashboard from './Dashboard';
+import Money, { type Prefill } from './Money';
+import NewCampaign from './NewCampaign';
 import { qkey, type QItem } from './fmt';
 import type { Plan } from '@/lib/plan';
-import { costMargin, marginOf, suggest, type ProductInfo, type ProductStat, type Row, type Settings, type Suggestion } from '@/lib/logic';
+import { costsOf, marginOf, suggest, type ProductInfo, type ProductStat, type Row, type Settings, type Suggestion } from '@/lib/logic';
 
 type Data = {
   range: { start: string; end: string; days: number };
@@ -18,7 +20,7 @@ type Data = {
   profile: string;
 };
 type Edit = { bid?: number | null; on?: boolean };
-type Tab = 'dash' | 'manager' | 'ads' | 'changes' | 'products' | 'rules' | 'history';
+type Tab = 'dash' | 'money' | 'manager' | 'new' | 'ads' | 'changes' | 'products' | 'rules' | 'history';
 type Filter = 'picked' | 'raise' | 'lower' | 'hold' | 'all';
 
 const money = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '-' : (n < 0 ? '−$' : '$') + Math.abs(n).toFixed(2));
@@ -65,6 +67,7 @@ export default function BidDesk() {
   const [edits, setEdits] = useState<Record<string, Edit>>({});
   const [tab, setTab] = useState<Tab>('dash');
   const [queue, setQueue] = useState<Record<string, QItem>>({});
+  const [prefill, setPrefill] = useState<Prefill | null>(null);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [planMsg, setPlanMsg] = useState('');
   const [sel, setSel] = useState('B075Y2LG8V');
@@ -211,7 +214,7 @@ export default function BidDesk() {
       </div>
       <nav>
         <div className="wrap tabs" role="tablist">
-          {([['dash', 'Dashboard'], ['manager', 'Campaigns'], ['ads', 'Ads'], ['changes', 'Bid changes'], ['products', 'Costs & margins'], ['rules', 'Rules'], ['history', 'History']] as [Tab, string][]).map(([k, l]) => (
+          {([['dash', 'Dashboard'], ['money', 'Money finder'], ['manager', 'Campaigns'], ['new', 'New campaign'], ['ads', 'Ads'], ['changes', 'Bid changes'], ['products', 'Costs & margins'], ['rules', 'Rules'], ['history', 'History']] as [Tab, string][]).map(([k, l]) => (
             <button key={k} role="tab" type="button" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>
           ))}
         </div>
@@ -224,7 +227,11 @@ export default function BidDesk() {
             picks={view.filter((v) => v.s.kind === 'raise' || v.s.kind === 'lower').sort((a, b) => b.r.spend - a.r.spend).map((v) => ({ id: v.r.id, text: v.r.text, campaign: v.r.campaign, kind: v.s.kind, from: v.r.bid, to: v.s.bid ?? null, spend: v.r.spend, why: v.s.why }))} />
         )}
 
+        {tab === 'money' && <Money settings={settings} info={info} queue={queue} setChange={setChange} onBuild={(p) => { setPrefill(p); setTab('new'); }} />}
+
         {tab === 'manager' && <Manager settings={settings} info={info} queue={queue} setChange={setChange} />}
+
+        {tab === 'new' && <NewCampaign settings={settings} info={info} prefill={prefill} onDone={() => { setPrefill(null); setTab('manager'); }} />}
 
         {tab === 'ads' && (
           <section>
@@ -264,18 +271,17 @@ export default function BidDesk() {
 
         {tab === 'products' && data && (
           <section>
-            <p className="note" style={{ marginTop: 14 }}>Type your price, cost of goods and Amazon fees per unit, and Bid desk works out your margin before ads. That margin is your break-even ACOS.<span className="saved">{saved}</span></p>
-            {Object.keys(info).map((asin) => {
+            <p className="note" style={{ marginTop: 14 }}>Type what one unit costs you. Price and Amazon fees fill in by themselves, and Bid desk works out your profit and margin before ads. That margin is your break-even ACOS.<span className="saved">{saved}</span></p>
+            {Object.keys(info).filter((a) => data.products[a] || (info[a].auto?.units ?? 0) >= 10 || settings.products[a]).map((asin) => {
               const p = data.products[asin] || { asin, spend: 0, sales: 0, units: 0, orders: 0, clicks: 0 } as ProductStat;
               const st = settings.products[asin] || {};
               const h = info[asin];
               const m = marginOf(asin, settings, info);
-              const cm = costMargin(st);
-              const avg = p.units ? p.sales / p.units : null;
+              const C = costsOf(st, h.auto);
               const set = (k: 'margin' | 'target' | 'cogs' | 'fees' | 'price' | 'targetTacos', v: string) => persist({ ...settings, products: { ...settings.products, [asin]: { ...st, [k]: numOrNull(v) } } });
-              const F = (k: 'margin' | 'target' | 'cogs' | 'fees' | 'price' | 'targetTacos', label: string, help: string, step = '0.01') => (
+              const F = (k: 'margin' | 'target' | 'cogs' | 'fees' | 'price' | 'targetTacos', label: string, help: string, step = '0.01', ph = '') => (
                 <label className="f" key={k}>{label}<span>{help}</span>
-                  <input type="number" inputMode="decimal" step={step} defaultValue={(st as any)[k] ?? ''} onChange={(e) => set(k, e.target.value)} />
+                  <input type="number" inputMode="decimal" step={step} placeholder={ph} defaultValue={(st as any)[k] ?? ''} onChange={(e) => set(k, e.target.value)} />
                 </label>
               );
               return (
@@ -283,26 +289,45 @@ export default function BidDesk() {
                   <h3>{h.name}</h3>
                   <div className="camp">{asin}{p.sku ? ` · ${p.sku}` : ''}</div>
                   <div className="tiles four" style={{ marginTop: 12 }}>
+                    <div className="tile"><div className="tl">Profit per unit before ads</div><div className={'tv' + (C.profit != null && C.profit < 0 ? ' neg' : C.profit != null ? ' pos' : '')}>{money(C.profit)}</div></div>
                     <div className="tile"><div className="tl">Margin before ads</div><div className={'tv' + (m != null && m < 0 ? ' neg' : '')}>{pct(m)}</div></div>
-                    <div className="tile"><div className="tl">Break-even ACOS</div><div className="tv">{pct(m)}</div></div>
-                    <div className="tile"><div className="tl">Avg ad sale price</div><div className="tv">{money(avg)}</div></div>
-                    <div className="tile"><div className="tl">Profit per unit</div><div className="tv">{m != null && (st.price ?? avg) ? money(((st.price ?? avg)! * m) / 100) : '-'}</div></div>
+                    <div className="tile"><div className="tl">Break-even ACOS</div><div className="tv">{m != null && m <= 0 ? 'none' : pct(m)}</div></div>
+                    <div className="tile"><div className="tl">Price</div><div className="tv">{money(C.price)}</div><div className="ts">{C.priceAuto ? 'average sale, automatic' : 'you typed it'}</div></div>
                   </div>
                   <div className="fields three">
-                    {F('price', 'Price, $', avg ? `Ads sold at ${money(avg)} on average` : 'Your selling price')}
-                    {F('cogs', 'Cost of goods, $ per unit', 'What one unit costs you landed')}
-                    {F('fees', 'Amazon fees, $ per unit', 'Referral, FBA and other fees')}
-                  </div>
-                  <div className="fields three">
-                    {F('margin', 'Or type a margin, %', cm != null ? 'Not used while your costs are filled in' : 'Used when costs are blank', '0.1')}
+                    {F('cogs', 'Cost of goods, $ per unit', st.cogs == null && C.cogsAuto ? `Using Sellerboard's ${money(C.cogs)} until you type yours` : 'What one unit costs you landed', '0.01', C.cogsAuto && st.cogs == null ? String(C.cogs) : '')}
                     {F('target', 'Target ACOS, %', 'Blank uses your Rules tab', '0.1')}
                     {F('targetTacos', 'Target TACOS, %', 'Blank uses your Rules tab', '0.1')}
                   </div>
-                  {cm == null && <div className="hint">{h.source}</div>}
+                  {C.fees != null && (
+                    <table className="feet">
+                      <tbody>
+                        <tr><td>Price</td><td className="n">{money(C.price)}</td></tr>
+                        <tr><td>Cost of goods{C.cogsAuto ? ' (Sellerboard)' : ''}</td><td className="n">−{money(C.cogs)}</td></tr>
+                        {C.parts ? <>
+                          <tr><td>FBA fee</td><td className="n">−{money(C.parts.fba)}</td></tr>
+                          <tr><td>Referral fee ({h.auto?.referralPct.toFixed(1)}%)</td><td className="n">−{money(C.parts.referral)}</td></tr>
+                          {C.parts.storage > 0 && <tr><td>Storage</td><td className="n">−{money(C.parts.storage)}</td></tr>}
+                          {Math.abs(C.parts.other) >= 0.01 && <tr><td>Other fees</td><td className="n">{C.parts.other > 0 ? '−' : '+'}{money(Math.abs(C.parts.other))}</td></tr>}
+                        </> : <tr><td>Amazon fees (you typed)</td><td className="n">−{money(C.fees)}</td></tr>}
+                        <tr className="tot"><td>Profit before ads</td><td className={'n ' + (C.profit != null && C.profit < 0 ? 'neg' : 'pos')}>{money(C.profit)}</td></tr>
+                      </tbody>
+                    </table>
+                  )}
+                  {h.auto && <div className="hint">Price and fees from {h.auto.from}, per unit over {h.auto.units} units sold.{h.auto.units < 10 ? ' Few sales, so storage is left out.' : ''}</div>}
+                  {!h.auto && C.fees == null && <div className="hint">No automatic fees for this product yet. Type them below.</div>}
+                  <details className="over">
+                    <summary>Change price or fees by hand</summary>
+                    <div className="fields three">
+                      {F('price', 'Price, $', 'Blank uses the automatic price', '0.01', C.priceAuto ? String(C.price) : '')}
+                      {F('fees', 'All Amazon fees, $ per unit', 'Blank uses the automatic fees', '0.01', C.feesAuto ? String(C.fees) : '')}
+                      {F('margin', 'Or a margin, %', C.margin != null ? 'Not used while costs are known' : 'Used when costs are blank', '0.1')}
+                    </div>
+                  </details>
                 </div>
               );
             })}
-            {!data.store && <p className="note">Settings are saved on this phone only. Connect Supabase or Upstash Redis in Vercel to keep them everywhere and to keep a history.</p>}
+            {!data.store && <p className="note">Settings are saved on this phone only. Storage isn't connected, so they won't show on other devices.</p>}
           </section>
         )}
 
@@ -352,7 +377,7 @@ export default function BidDesk() {
           <div className="box" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
             {sheet.phase === 'done' ? (
               <>
-                <h2 id="sheetTitle">{sheet.result.failed ? `${sheet.result.changes.length - sheet.result.failed} applied, ${sheet.result.failed} failed` : 'Bids applied'}</h2>
+                <h2 id="sheetTitle">{sheet.result.failed ? `${sheet.result.changes.length - sheet.result.failed} applied, ${sheet.result.failed} failed` : 'Changes applied'}</h2>
                 <table className="prev"><thead><tr><th>Change</th><th className="n">New</th><th>Result</th></tr></thead><tbody>
                   {sheet.result.changes.map((c: any) => <tr key={c.key || c.id}><td>{c.text || c.id}</td><td className="n">{c.to}</td><td>{c.result}</td></tr>)}
                 </tbody></table>
@@ -403,7 +428,7 @@ function Card({ r, s, bid, on, onBid, onToggle }: { r: Row; s: Suggestion; bid: 
       <div className="stats">
         <div><b>{r.clicks}</b>clicks</div>
         <div><b>{r.orders}</b>orders</div>
-        <div><b className={tgt != null && r.acos != null && r.acos > tgt ? 'neg' : ''}>{r.acos == null ? 'no sales' : pct(r.acos)}</b>ACOS{tgt != null ? ` vs ${pct(tgt)}` : ''}</div>
+        <div><b className={tgt != null && r.acos != null ? (r.acos > tgt ? 'neg' : 'pos') : ''}>{r.acos == null ? 'no sales' : pct(r.acos)}</b>ACOS{tgt != null ? ` vs ${pct(tgt)}` : ''}</div>
         <div><b className={profit != null && profit < 0 ? 'neg' : ''}>{money0(profit)}</b>profit</div>
       </div>
       <div className="why">{s.why}</div>
@@ -427,15 +452,67 @@ function History() {
   if (err) return <p className="err">{err}</p>;
   if (h === undefined) return <p className="note" style={{ marginTop: 14 }}>Loading…</p>;
   if (h === null) return <p className="note" style={{ marginTop: 14 }}>History needs Supabase or Upstash Redis connected in Vercel.</p>;
-  if (!h.length) return <p className="note" style={{ marginTop: 14 }}>No bid changes applied yet.</p>;
+  if (!h.length) return <p className="note" style={{ marginTop: 14 }}>No changes applied yet.</p>;
   return (
     <section style={{ marginTop: 10 }}>
-      {h.map((e, i) => (
-        <div className="card" key={i}>
-          <div className="kw">{new Date(e.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}<span className="tag">{e.ok} applied{e.failed ? `, ${e.failed} failed` : ''}</span></div>
-          {e.changes.map((c: any) => <div className="camp" key={c.id}>{c.text || c.id}: {money(c.from)} → {money(c.to)} ({c.result})</div>)}
-        </div>
-      ))}
+      <p className="note">Each change you applied. Tap See results to compare the days before and after it, per day on average.</p>
+      {h.map((e, i) => <HistEntry e={e} key={i} />)}
     </section>
+  );
+}
+
+const show = (v: unknown) => (typeof v === 'number' ? money(v) : v == null ? '-' : /^\d+(\.\d+)?$/.test(String(v)) ? money(Number(v)) : String(v).toLowerCase());
+const iso = (d: Date) => d.toISOString().slice(0, 10);
+
+function HistEntry({ e }: { e: any }) {
+  const [res, setRes] = useState<null | { busy?: boolean; err?: string; before?: any; after?: any; days?: [number, number] }>(null);
+  const at = new Date(e.at);
+  const y = new Date(); y.setUTCDate(y.getUTCDate() - 1);
+  const daysAfter = Math.floor((y.getTime() - at.getTime()) / 864e5);
+  async function load() {
+    setRes({ busy: true });
+    try {
+      const b0 = new Date(at); b0.setUTCDate(b0.getUTCDate() - 7);
+      const b1 = new Date(at); b1.setUTCDate(b1.getUTCDate() - 1);
+      const a0 = new Date(at); a0.setUTCDate(a0.getUTCDate() + 1);
+      const a1 = new Date(Math.min(y.getTime(), a0.getTime() + 6 * 864e5));
+      const [before, after] = await Promise.all([api(`/api/manager?start=${iso(b0)}&end=${iso(b1)}`), api(`/api/manager?start=${iso(a0)}&end=${iso(a1)}`)]);
+      setRes({ before, after, days: [7, Math.round((a1.getTime() - a0.getTime()) / 864e5) + 1] });
+    } catch (x) { setRes({ err: (x as Error).message }); }
+  }
+  const find = (d: any, c: any) => {
+    if (!d) return null;
+    const [kind, id] = String(c.key || `${c.kind}:${c.id}`).split(':');
+    if (kind === 'bid' || (kind === 'state' && c.type !== 'campaign')) return d.targets.find((t: any) => t.id === id);
+    if (kind === 'keyword') return d.targets.find((t: any) => t.adGroupId === id && t.text.toLowerCase() === String(c.text).split(': ').pop()?.toLowerCase());
+    if (kind === 'new') return d.campaigns.find((x: any) => x.id === id);
+    return d.campaigns.find((x: any) => x.id === id || x.id === c.id);
+  };
+  const line = (m: any, n: number) => (m ? `${money(m.spend / n)} spend · ${money(m.sales / n)} sales · ${(m.orders / n).toFixed(1)} orders · ${m.acos == null ? 'no sales' : m.acos.toFixed(0) + '% ACOS'}` : 'no data');
+  return (
+    <div className="card">
+      <div className="kw">{at.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}<span className="tag">{e.ok} applied{e.failed ? `, ${e.failed} failed` : ''}</span></div>
+      {e.changes.map((c: any, j: number) => {
+        const b = find(res?.before, c), a = find(res?.after, c);
+        const better = b && a && b.sales && a.sales ? (a.sales / res!.days![1] - a.spend / res!.days![1]) - (b.sales / 7 - b.spend / 7) : null;
+        return (
+          <div className="hrow" key={c.key || c.id + j}>
+            <div className="camp">{c.text || c.id}: {show(c.from)} → {show(c.to)} ({String(c.result).toLowerCase()})</div>
+            {res?.before && (
+              <div className="ba">
+                <div><b>Before</b> {line(b, 7)}</div>
+                <div><b>After</b> {line(a, res.days![1])}</div>
+                {better != null && <div className={better >= 0 ? 'pos' : 'neg'}>{better >= 0 ? 'Sales minus spend up' : 'Sales minus spend down'} {money(Math.abs(better))} a day</div>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {daysAfter < 1 ? <p className="note">Results show from the day after the change.</p> : !res?.before && (
+        <button type="button" className="sm" disabled={res?.busy} onClick={load}>{res?.busy ? 'Loading…' : 'See results'}</button>
+      )}
+      {res?.err && <p className="err">{res.err}</p>}
+      {res?.before && daysAfter < 3 && <p className="note">Only {daysAfter} day{daysAfter === 1 ? '' : 's'} since, and Amazon adds late sales for 2 to 3 days, so this will change.</p>}
+    </div>
   );
 }

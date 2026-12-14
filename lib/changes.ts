@@ -7,11 +7,15 @@ export type Change =
   | { kind: 'bid'; type: 'keyword' | 'target'; id: string; bid: number }
   | { kind: 'state'; type: 'keyword' | 'target' | 'campaign'; id: string; state: 'ENABLED' | 'PAUSED' }
   | { kind: 'budget'; type: 'campaign'; id: string; budget: number }
-  | { kind: 'placement'; type: 'campaign'; id: string; placement: Placement; pct: number };
+  | { kind: 'placement'; type: 'campaign'; id: string; placement: Placement; pct: number }
+  | { kind: 'keyword'; type: 'adgroup'; id: string; campaignId: string; text: string; match: 'EXACT' | 'PHRASE' | 'BROAD'; bid: number }
+  | { kind: 'negative'; type: 'campaign'; id: string; text: string; match: 'NEGATIVE_EXACT' | 'NEGATIVE_PHRASE' };
 
 export type Outcome = { current: number | string | null; status: string; message?: string };
-export const keyOf = (c: Change) => (c.kind === 'placement' ? `placement:${c.id}:${c.placement}` : `${c.kind}:${c.id}`);
-export const valueOf = (c: Change) => (c.kind === 'bid' ? c.bid.toFixed(2) : c.kind === 'state' ? c.state : c.kind === 'budget' ? c.budget.toFixed(2) : String(c.pct));
+export const keyOf = (c: Change) =>
+  c.kind === 'placement' ? `placement:${c.id}:${c.placement}` : c.kind === 'keyword' || c.kind === 'negative' ? `${c.kind}:${c.id}:${c.match}:${c.text}` : `${c.kind}:${c.id}`;
+export const valueOf = (c: Change) =>
+  c.kind === 'bid' || c.kind === 'keyword' ? c.bid.toFixed(2) : c.kind === 'state' ? c.state : c.kind === 'budget' ? c.budget.toFixed(2) : c.kind === 'negative' ? c.match : String(c.pct);
 export const PLACEMENTS: Placement[] = ['PLACEMENT_TOP', 'PLACEMENT_PRODUCT_PAGE', 'PLACEMENT_REST_OF_SEARCH'];
 
 const chunks = <T,>(a: T[], n: number) => {
@@ -31,6 +35,7 @@ export function parseChanges(body: any): Change[] | string {
   for (const u of list) {
     const id = String(u?.id ?? '');
     if (!/^\d{1,30}$/.test(id)) return 'One of the changes has a bad id.';
+    const text = String(u?.text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
     const kind = u?.kind ?? (u?.bid != null ? 'bid' : null);
     const type = String(u?.type ?? '');
     let c: Change | null = null;
@@ -49,6 +54,18 @@ export function parseChanges(body: any): Change[] | string {
       const pct = Number(u.pct);
       if (!(Number.isInteger(pct) && pct >= 0 && pct <= 900)) return 'A placement percent must be a whole number from 0 to 900.';
       c = { kind, type, id, placement: u.placement, pct };
+    } else if (kind === 'keyword' && type === 'adgroup') {
+      const bid = Number(u.bid);
+      const campaignId = String(u?.campaignId ?? '');
+      if (!/^\d{1,30}$/.test(campaignId)) return 'A new keyword needs its campaign.';
+      if (!text || text.length > 80) return 'A new keyword needs text of 80 characters or fewer.';
+      if (!['EXACT', 'PHRASE', 'BROAD'].includes(u.match)) return `Keyword "${text}" needs a match type.`;
+      if (!(bid >= 0.02 && bid <= 100 && cents(bid))) return `Keyword "${text}" needs a bid from $0.02 to $100.`;
+      c = { kind, type, id, campaignId, text, match: u.match, bid };
+    } else if (kind === 'negative' && type === 'campaign') {
+      if (!text || text.length > 80) return 'A negative keyword needs text of 80 characters or fewer.';
+      if (u.match !== 'NEGATIVE_EXACT' && u.match !== 'NEGATIVE_PHRASE') return `Negative "${text}" needs exact or phrase.`;
+      c = { kind, type, id, text, match: u.match };
     }
     if (!c) return 'One of the changes is not a kind Bid desk can make.';
     const k = keyOf(c);
@@ -59,7 +76,7 @@ export function parseChanges(body: any): Change[] | string {
   return out;
 }
 
-export const canon = (u: Change[]) => JSON.stringify(u.map((c) => [keyOf(c), c.type, valueOf(c)]).sort((a, b) => a[0].localeCompare(b[0])));
+export const canon = (u: Change[]) => JSON.stringify(u.map((c) => [keyOf(c), JSON.stringify(c, Object.keys(c).sort())]).sort((a, b) => a[0].localeCompare(b[0])));
 
 export async function sendChanges(list: Change[], confirm: boolean, stamp: string): Promise<Record<string, Outcome>> {
   const reason = 'Bid desk: reviewed and approved in app';
@@ -97,9 +114,23 @@ export async function sendChanges(list: Change[], confirm: boolean, stamp: strin
     }
   }
 
-  const res = await callTools(calls.map(({ name, args }) => ({ name, args })));
+  // New keywords in existing ad groups, and negatives on existing campaigns.
+  const made: { name: string; args: Record<string, unknown>; list: Change[] }[] = [];
+  chunks(of('keyword'), 100).forEach((g, i) => made.push({ name: 'create_keywords', args: { keywords: g.map((c) => ({ campaign_id: c.campaignId, ad_group_id: c.id, keyword_text: c.text, match_type: c.match, bid: c.bid, state: 'ENABLED' })), confirm, ...sig('nk' + i) }, list: g }));
+  chunks(of('negative'), 100).forEach((g, i) => made.push({ name: 'create_negative_keywords', args: { negatives: g.map((c) => ({ campaign_id: c.id, keyword_text: c.text, match_type: c.match })), confirm, ...sig('ng' + i) }, list: g }));
+
+  const res = await callTools([...calls, ...made].map(({ name, args }) => ({ name, args })));
   const out: Record<string, Outcome> = {};
-  res.forEach((p, i) => {
+  made.forEach((mk, j) => {
+    const p = res[calls.length + j];
+    const rows: any[] = p?.rows || p?.results || [];
+    for (const c of mk.list as (Extract<Change, { kind: 'keyword' }> | Extract<Change, { kind: 'negative' }>)[]) {
+      const x = rows.find((r) => String(r.keyword_text ?? r.keywordText ?? '').toLowerCase() === c.text && String(r.match_type ?? r.matchType ?? '') === c.match);
+      const status = String(x?.status ?? (x?.success === false ? 'failed' : p?.status ?? 'unknown'));
+      out[keyOf(c)] = { current: null, status, message: x?.message ?? x?.error ?? p?.warnings?.[0] ?? undefined };
+    }
+  });
+  res.slice(0, calls.length).forEach((p, i) => {
     const call = calls[i];
     const rows: any[] = p?.rows || p?.results || p?.updates || [];
     for (const k of call.keys) {

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { suggest, validBid, marginOf, type Row, type Settings, type ProductInfo } from '../lib/logic.ts';
+import { suggest, validBid, marginOf, type Row, type Settings, type ProductInfo , costsOf } from '../lib/logic.ts';
 
 const info: Record<string, ProductInfo> = {
   CLOTH00001: { name: 'Cloth', margin: 49, isDefault: false, source: '' },
@@ -52,4 +52,18 @@ test('bid validation', () => {
   assert.ok(!validBid(100.01));
   assert.ok(!validBid(1.234));
   assert.ok(!validBid(NaN));
+});
+
+test('costs fill in from automatic price and fees, typed numbers win', () => {
+  const auto = { units: 100, price: 20, fba: 7, referralPct: 15, storage: 1, other: 0, cogs: 5, from: 'x' };
+  const a = costsOf({}, auto);
+  assert.equal(a.fees, 11);
+  assert.equal(a.profit, 4);
+  assert.equal(a.margin, 20);
+  const b = costsOf({ cogs: 9 }, auto);
+  assert.equal(b.profit, 0);
+  assert.equal(b.cogsAuto, false);
+  const c = costsOf({ price: 30, fees: 10, cogs: 5 }, auto);
+  assert.equal(c.margin, 50);
+  assert.equal(costsOf({ cogs: 5 }, undefined).margin, null);
 });

@@ -5,11 +5,14 @@ import { callTools } from './agentcentral';
 export type M = {
   impressions: number; clicks: number; spend: number; sales: number; orders: number; units: number;
   ctr: number | null; cpc: number | null; acos: number | null; roas: number | null; cvr: number | null; tos: number | null;
+  // Sales of the advertised product itself, and new-to-brand numbers, when Amazon reports them at this level.
+  sameSales: number | null; sameOrders: number | null; sameUnits: number | null; ntbOrders: number | null; ntbSales: number | null;
 };
-export type Camp = M & { id: string; name: string; state: string; serving: string; budget: number | null; strategy: string; targeting: string; tosPct: number; ppPct: number; rosPct: number; asins: string[] };
+export type PlaceKey = 'top' | 'ros' | 'pp';
+export type Camp = M & { id: string; name: string; state: string; serving: string; budget: number | null; strategy: string; targeting: string; tosPct: number; ppPct: number; rosPct: number; asins: string[]; pacingDays: number; outDays: number; usageAvg: number | null; pl: Partial<Record<PlaceKey, M>> };
 export type Group = M & { id: string; name: string; campaignId: string; campaignName: string; state: string; defaultBid: number | null; asins: string[] };
 export type Target = M & { id: string; type: 'keyword' | 'target'; text: string; match: string; campaignId: string; campaignName: string; adGroupId: string; adGroupName: string; state: string; serving: string; bid: number | null; asins: [string, number][] };
-export type Term = M & { term: string; keyword: string; match: string; campaignId: string; campaignName: string; adGroupName: string };
+export type Term = M & { term: string; keyword: string; match: string; campaignId: string; campaignName: string; adGroupId: string; adGroupName: string };
 export type Place = M & { campaignId: string; campaignName: string; placement: string; code: string | null };
 export type Prod = M & { asin: string; sku: string; totalSales: number | null; totalUnits: number | null; sessions: number | null; tacos: number | null; adSpendAll: number | null };
 export type Manager = { start: string; end: string; readAt: string; campaigns: Camp[]; groups: Group[]; targets: Target[]; terms: Term[]; places: Place[]; products: Prod[] };
@@ -23,10 +26,20 @@ const n = (v: unknown) => (v == null || v === '' || Number.isNaN(+v!) ? null : +
 const m = (r: any): M => ({
   impressions: +r.impressions || 0, clicks: +r.clicks || 0, spend: +r.spend || 0, sales: +r.sales || 0, orders: +r.orders || 0, units: +r.units_sold || 0,
   ctr: n(r.ctr), cpc: n(r.cpc), acos: n(r.acos), roas: n(r.roas), cvr: n(r.cvr), tos: n(r.top_of_search_impression_share),
+  sameSales: n(r.same_sku_sales), sameOrders: n(r.same_sku_orders), sameUnits: n(r.same_sku_units_sold), ntbOrders: n(r.ntb_orders), ntbSales: n(r.ntb_sales),
 });
+const addN = (list: M[], k: 'sameSales' | 'sameOrders' | 'sameUnits' | 'ntbOrders' | 'ntbSales') => (list.some((x) => x[k] != null) ? list.reduce((a, x) => a + (x[k] ?? 0), 0) : null);
+export const placeKey = (classification: string, code?: string | null): PlaceKey | null => {
+  const c = (code || '') + ' ' + classification;
+  if (/TOP|Top of Search/i.test(c)) return 'top';
+  if (/PRODUCT_PAGE|Detail Page|Product Page/i.test(c)) return 'pp';
+  if (/REST_OF_SEARCH|Other on-Amazon|Rest of Search/i.test(c)) return 'ros';
+  return null;
+};
 export const sumM = (list: M[]): M => {
   const t = list.reduce((a, x) => ({ impressions: a.impressions + x.impressions, clicks: a.clicks + x.clicks, spend: a.spend + x.spend, sales: a.sales + x.sales, orders: a.orders + x.orders, units: a.units + x.units }), { impressions: 0, clicks: 0, spend: 0, sales: 0, orders: 0, units: 0 });
-  return { ...t, ctr: t.impressions ? (t.clicks / t.impressions) * 100 : null, cpc: t.clicks ? t.spend / t.clicks : null, acos: t.sales ? (t.spend / t.sales) * 100 : null, roas: t.spend ? t.sales / t.spend : null, cvr: t.clicks ? (t.orders / t.clicks) * 100 : null, tos: null };
+  return { ...t, ctr: t.impressions ? (t.clicks / t.impressions) * 100 : null, cpc: t.clicks ? t.spend / t.clicks : null, acos: t.sales ? (t.spend / t.sales) * 100 : null, roas: t.spend ? t.sales / t.spend : null, cvr: t.clicks ? (t.orders / t.clicks) * 100 : null, tos: null,
+    sameSales: addN(list, 'sameSales'), sameOrders: addN(list, 'sameOrders'), sameUnits: addN(list, 'sameUnits'), ntbOrders: addN(list, 'ntbOrders'), ntbSales: addN(list, 'ntbSales') };
 };
 
 const cache = new Map<string, { at: number; v: Manager }>();
@@ -37,6 +50,8 @@ export async function loadManager(start: string, end: string, force = false): Pr
   const hit = cache.get(ck);
   if (!force && hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.v;
   const d = { start_date: start, end_date: end };
+  const pStart = new Date(end + 'T00:00:00Z');
+  pStart.setUTCDate(pStart.getUTCDate() - 13);
   const [cp, ap, kp0, st0, pl, pp0, tc] = await callTools([
     { name: 'get_campaign_performance', args: { ...d, limit: 1000 } },
     { name: 'get_adgroup_performance', args: { ...d, limit: 1000 } },
@@ -58,10 +73,11 @@ export async function loadManager(start: string, end: string, force = false): Pr
     }
     return { rows };
   };
-  const [kp, st, pp] = await Promise.all([
+  const [kp, st, pp, bp] = await Promise.all([
     more(kp0, 'get_keyword_performance', { ...d, limit: 1000 }),
     more(st0, 'get_search_terms', { ...d, limit: 1000, ad_product: 'SP' }),
     more(pp0, 'get_product_performance', { ...d, limit: 1000 }),
+    callTools([{ name: 'get_budget_pacing', args: { start_date: pStart.toISOString().slice(0, 10), end_date: end, latest_only: true, limit: 1000 } }]).then((r) => r[0]).catch(() => null),
   ]);
 
   // Which products each ad group and campaign advertises, weighted by spend and sales.
@@ -87,18 +103,35 @@ export async function loadManager(start: string, end: string, force = false): Pr
   const campaigns: Camp[] = (cp?.rows || []).map((r: any) => ({
     ...m(r), id: String(r.campaign_id), name: String(r.campaign_name ?? ''), state: String(r.campaign_status || ''), serving: '', budget: null,
     strategy: String(r.bidding_strategy || ''), targeting: '', tosPct: 0, ppPct: 0, rosPct: 0, asins: [...(campAsin[String(r.campaign_id)] || [])],
+    pacingDays: 0, outDays: 0, usageAvg: null, pl: {},
   }));
+  // Budget used by midday on each of the last 14 days. 90% or more by then means it runs out early.
+  const pace: Record<string, number[]> = {};
+  for (const r of bp?.rows || []) if (r?.campaign_status === 'ENABLED' && r.budget_usage_percent != null) (pace[String(r.campaign_id)] = pace[String(r.campaign_id)] || []).push(+r.budget_usage_percent);
+  for (const c of campaigns) {
+    const u = pace[c.id] || [];
+    c.pacingDays = u.length; c.outDays = u.filter((x) => x >= 90).length; c.usageAvg = u.length ? u.reduce((a, b) => a + b, 0) / u.length : null;
+  }
   const groups: Group[] = (ap?.rows || []).map((r: any) => ({
     ...m(r), id: String(r.ad_group_id), name: String(r.ad_group_name ?? ''), campaignId: String(r.campaign_id), campaignName: String(r.campaign_name ?? ''),
     state: '', defaultBid: null, asins: Object.keys(agAsin[String(r.ad_group_id)] || {}),
   }));
   const terms: Term[] = (st?.rows || []).map((r: any) => ({
     ...m(r), term: String(r.search_term ?? ''), keyword: String(r.keyword ?? ''), match: String(r.match_type ?? ''), campaignId: String(r.campaign_id ?? ''),
-    campaignName: String(r.campaign_name ?? ''), adGroupName: String(r.ad_group_name ?? ''),
+    campaignName: String(r.campaign_name ?? ''), adGroupId: String(r.ad_group_id ?? ''), adGroupName: String(r.ad_group_name ?? ''),
   }));
   const places: Place[] = (pl?.rows || []).map((r: any) => ({
     ...m(r), campaignId: String(r.campaign_id), campaignName: String(r.campaign_name ?? ''), placement: String(r.placement_classification ?? ''), code: r.placement_code ?? null,
   }));
+  // Top of search, rest of search and product pages, per campaign.
+  const byCamp: Record<string, Partial<Record<PlaceKey, M[]>>> = {};
+  for (const p of places) {
+    const k = placeKey(p.placement, p.code);
+    if (!k) continue;
+    const b = (byCamp[p.campaignId] = byCamp[p.campaignId] || {});
+    (b[k] = b[k] || []).push(p);
+  }
+  for (const c of campaigns) for (const [k, list] of Object.entries(byCamp[c.id] || {})) c.pl[k as PlaceKey] = sumM(list!);
   const tac: Record<string, any> = {};
   for (const r of tc?.rows || []) tac[String(r.asin)] = r;
   const products: Prod[] = [...new Set([...Object.keys(prod), ...Object.keys(tac)])].map((a) => {
