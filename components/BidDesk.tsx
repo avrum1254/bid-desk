@@ -1,8 +1,11 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AdsTab from './AdsTab';
+import Manager from './Manager';
+import Dashboard from './Dashboard';
+import { qkey, type QItem } from './fmt';
 import type { Plan } from '@/lib/plan';
-import { marginOf, suggest, type ProductInfo, type ProductStat, type Row, type Settings, type Suggestion } from '@/lib/logic';
+import { costMargin, marginOf, suggest, type ProductInfo, type ProductStat, type Row, type Settings, type Suggestion } from '@/lib/logic';
 
 type Data = {
   range: { start: string; end: string; days: number };
@@ -15,7 +18,7 @@ type Data = {
   profile: string;
 };
 type Edit = { bid?: number | null; on?: boolean };
-type Tab = 'ads' | 'changes' | 'products' | 'rules' | 'history';
+type Tab = 'dash' | 'manager' | 'ads' | 'changes' | 'products' | 'rules' | 'history';
 type Filter = 'picked' | 'raise' | 'lower' | 'hold' | 'all';
 
 const money = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '-' : (n < 0 ? '−$' : '$') + Math.abs(n).toFixed(2));
@@ -28,6 +31,12 @@ function ago(t: string) {
 }
 const numOrNull = (v: string) => (v.trim() === '' || Number.isNaN(Number(v)) ? null : Number(v));
 
+const GOALS: [keyof Settings['rules'], string, string, number][] = [
+  ['targetMargin', 'Target net margin after ads, %', 'Sets target ACOS to your margin minus this, when target ACOS is blank.', 0.1],
+  ['targetAcos', 'Target ACOS, %', 'Bids aim for this. Blank uses margin minus target net margin, or break-even.', 0.1],
+  ['targetTacos', 'Target TACOS, %', 'Ad spend as a share of all sales. Shown against each product.', 0.1],
+  ['targetCpc', 'Highest CPC, $', 'No suggested bid goes above this.', 0.01],
+];
 const RULES: [keyof Settings['rules'], string, string, number][] = [
   ['days', 'Days of results to judge on', 'How far back each keyword is judged.', 1],
   ['minClicks', 'Clicks before judging', 'A keyword with fewer clicks than this is left alone.', 1],
@@ -54,14 +63,15 @@ export default function BidDesk() {
   const [msg, setMsg] = useState<{ text: string; bad?: boolean } | null>({ text: 'Loading your ad data…' });
   const [busy, setBusy] = useState(false);
   const [edits, setEdits] = useState<Record<string, Edit>>({});
-  const [tab, setTab] = useState<Tab>('ads');
+  const [tab, setTab] = useState<Tab>('dash');
+  const [queue, setQueue] = useState<Record<string, QItem>>({});
   const [plan, setPlan] = useState<Plan | null>(null);
   const [planMsg, setPlanMsg] = useState('');
   const [sel, setSel] = useState('B075Y2LG8V');
   const [dark, setDark] = useState<boolean | null>(null);
   const [filter, setFilter] = useState<Filter>('picked');
   const [saved, setSaved] = useState('');
-  const [sheet, setSheet] = useState<null | { phase: 'preview' | 'applying' | 'done'; preview?: Record<string, { current: number | null; status: string; message?: string }>; token?: string; error?: string; result?: any }>(null);
+  const [sheet, setSheet] = useState<null | { phase: 'preview' | 'applying' | 'done'; preview?: Record<string, { current: number | string | null; status: string; message?: string }>; token?: string; error?: string; result?: any }>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(async () => {
@@ -108,6 +118,15 @@ export default function BidDesk() {
   }), [rows, settings, info, edits]);
 
   const picked = view.filter((v) => v.on);
+  const all: QItem[] = useMemo(() => {
+    const m: Record<string, QItem> = {};
+    for (const v of picked) {
+      const c = { kind: 'bid' as const, type: v.r.type, id: v.r.id, bid: v.bid as number };
+      m[qkey(c)] = { c, text: v.r.text, what: 'Bid', from: money(v.r.bid), to: money(v.bid) };
+    }
+    return Object.values({ ...m, ...queue });
+  }, [picked, queue]);
+  const setChange = (k: string, item: QItem | null) => setQueue((q) => { const n = { ...q }; if (item) n[k] = item; else delete n[k]; return n; });
 
   function persist(next: Settings) {
     setSettings(next);
@@ -138,8 +157,7 @@ export default function BidDesk() {
   async function review() {
     setSheet({ phase: 'preview' });
     try {
-      const updates = picked.map((v) => ({ id: v.r.id, type: v.r.type, bid: v.bid }));
-      const j = await api('/api/preview', { method: 'POST', body: JSON.stringify({ updates }) });
+      const j = await api('/api/preview', { method: 'POST', body: JSON.stringify({ updates: all.map((x) => x.c) }) });
       setSheet({ phase: 'preview', preview: j.preview, token: j.token });
     } catch (e) {
       setSheet({ phase: 'preview', error: (e as Error).message });
@@ -148,11 +166,10 @@ export default function BidDesk() {
 
   async function apply() {
     if (!sheet?.token) return;
-    const updates = picked.map((v) => ({ id: v.r.id, type: v.r.type, bid: v.bid }));
-    const meta = Object.fromEntries(picked.map((v) => [v.r.id, { text: v.r.text, from: v.r.bid }]));
+    const meta = Object.fromEntries(all.map((x) => [qkey(x.c), { text: `${x.what}: ${x.text}`, from: x.from }]));
     setSheet({ ...sheet, phase: 'applying' });
     try {
-      const j = await api('/api/apply', { method: 'POST', body: JSON.stringify({ updates, token: sheet.token, meta }) });
+      const j = await api('/api/apply', { method: 'POST', body: JSON.stringify({ updates: all.map((x) => x.c), token: sheet.token, meta }) });
       setSheet({ phase: 'done', result: j });
     } catch (e) {
       setSheet({ ...sheet, phase: 'preview', error: (e as Error).message });
@@ -194,13 +211,20 @@ export default function BidDesk() {
       </div>
       <nav>
         <div className="wrap tabs" role="tablist">
-          {([['ads', 'Ads'], ['changes', 'Bid changes'], ['products', 'Margins'], ['rules', 'Rules'], ['history', 'History']] as [Tab, string][]).map(([k, l]) => (
+          {([['dash', 'Dashboard'], ['manager', 'Campaigns'], ['ads', 'Ads'], ['changes', 'Bid changes'], ['products', 'Costs & margins'], ['rules', 'Rules'], ['history', 'History']] as [Tab, string][]).map(([k, l]) => (
             <button key={k} role="tab" type="button" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>
           ))}
         </div>
       </nav>
       <main className="wrap">
         {msg && <div className="banner" role={msg.bad ? 'alert' : 'status'}>{msg.text}{msg.bad && <><br /><button type="button" onClick={load}>Try again</button></>}</div>}
+
+        {tab === 'dash' && (
+          <Dashboard plan={plan} settings={settings} info={info} msg={planMsg} onOpen={(t) => setTab(t)}
+            picks={view.filter((v) => v.s.kind === 'raise' || v.s.kind === 'lower').sort((a, b) => b.r.spend - a.r.spend).map((v) => ({ id: v.r.id, text: v.r.text, campaign: v.r.campaign, kind: v.s.kind, from: v.r.bid, to: v.s.bid ?? null, spend: v.r.spend, why: v.s.why }))} />
+        )}
+
+        {tab === 'manager' && <Manager settings={settings} info={info} queue={queue} setChange={setChange} />}
 
         {tab === 'ads' && (
           <section>
@@ -240,47 +264,64 @@ export default function BidDesk() {
 
         {tab === 'products' && data && (
           <section>
-            <p className="note" style={{ marginTop: 14 }}>Margin here means what you keep from a sale after product cost and Amazon fees, before ad spend. That number is your break-even ACOS.<span className="saved">{saved}</span></p>
-            {Object.values(data.products).sort((a, b) => b.spend - a.spend).map((p) => {
-              const st = settings.products[p.asin] || {};
-              const h = info[p.asin];
-              const m = marginOf(p.asin, settings, info);
-              const usingDefault = !!h?.isDefault && st.margin == null;
+            <p className="note" style={{ marginTop: 14 }}>Type your price, cost of goods and Amazon fees per unit, and Bid desk works out your margin before ads. That margin is your break-even ACOS.<span className="saved">{saved}</span></p>
+            {Object.keys(info).map((asin) => {
+              const p = data.products[asin] || { asin, spend: 0, sales: 0, units: 0, orders: 0, clicks: 0 } as ProductStat;
+              const st = settings.products[asin] || {};
+              const h = info[asin];
+              const m = marginOf(asin, settings, info);
+              const cm = costMargin(st);
               const avg = p.units ? p.sales / p.units : null;
-              const set = (k: 'margin' | 'target', v: string) => persist({ ...settings, products: { ...settings.products, [p.asin]: { ...st, [k]: numOrNull(v) } } });
+              const set = (k: 'margin' | 'target' | 'cogs' | 'fees' | 'price' | 'targetTacos', v: string) => persist({ ...settings, products: { ...settings.products, [asin]: { ...st, [k]: numOrNull(v) } } });
+              const F = (k: 'margin' | 'target' | 'cogs' | 'fees' | 'price' | 'targetTacos', label: string, help: string, step = '0.01') => (
+                <label className="f" key={k}>{label}<span>{help}</span>
+                  <input type="number" inputMode="decimal" step={step} defaultValue={(st as any)[k] ?? ''} onChange={(e) => set(k, e.target.value)} />
+                </label>
+              );
               return (
-                <div className="card prod" key={p.asin}>
-                  <h2>{h ? h.name : p.sku || p.asin}</h2>
-                  <div className="camp">{p.asin}{p.sku ? ` · ${p.sku}` : ''}</div>
-                  <div className="stats">
-                    <div><b>{money0(p.spend)}</b>ad spend</div>
-                    <div><b>{money0(p.sales)}</b>ad sales</div>
-                    <div><b>{p.sales ? pct((p.spend / p.sales) * 100) : '–'}</b>ACOS</div>
-                    <div><b>{money(avg)}</b>avg price</div>
+                <div className="pcard prod" key={asin}>
+                  <h3>{h.name}</h3>
+                  <div className="camp">{asin}{p.sku ? ` · ${p.sku}` : ''}</div>
+                  <div className="tiles four" style={{ marginTop: 12 }}>
+                    <div className="tile"><div className="tl">Margin before ads</div><div className={'tv' + (m != null && m < 0 ? ' neg' : '')}>{pct(m)}</div></div>
+                    <div className="tile"><div className="tl">Break-even ACOS</div><div className="tv">{pct(m)}</div></div>
+                    <div className="tile"><div className="tl">Avg ad sale price</div><div className="tv">{money(avg)}</div></div>
+                    <div className="tile"><div className="tl">Profit per unit</div><div className="tv">{m != null && (st.price ?? avg) ? money(((st.price ?? avg)! * m) / 100) : '-'}</div></div>
                   </div>
-                  <div className="fields">
-                    <label className="f">Margin before ads, %<span>Required for suggestions</span>
-                      <input type="number" inputMode="decimal" step="0.1" defaultValue={m ?? ''} key={'m' + p.asin + (usingDefault ? 'd' : '')} onChange={(e) => set('margin', e.target.value)} />
-                    </label>
-                    <label className="f">Target ACOS, %<span>Blank means break-even{m != null ? ` (${pct(m)})` : ''}</span>
-                      <input type="number" inputMode="decimal" step="0.1" defaultValue={st.target ?? ''} onChange={(e) => set('target', e.target.value)} />
-                    </label>
+                  <div className="fields three">
+                    {F('price', 'Price, $', avg ? `Ads sold at ${money(avg)} on average` : 'Your selling price')}
+                    {F('cogs', 'Cost of goods, $ per unit', 'What one unit costs you landed')}
+                    {F('fees', 'Amazon fees, $ per unit', 'Referral, FBA and other fees')}
                   </div>
-                  {m != null && <p className="note">Break-even ACOS <span className={'be' + (m < 0 ? ' neg' : '')}>{pct(m)}</span>{avg ? ` · ${money((avg * m) / 100)} to spend per sale at break-even` : ''}</p>}
-                  {usingDefault && <div className="hint">{h!.source} Type your own number to replace it.</div>}
-                  {h && !h.isDefault && st.margin == null && (
-                    <div className="hint">{h.source}<br /><button type="button" onClick={() => set('margin', String(h.margin))}>Use {h.margin}%</button></div>
-                  )}
+                  <div className="fields three">
+                    {F('margin', 'Or type a margin, %', cm != null ? 'Not used while your costs are filled in' : 'Used when costs are blank', '0.1')}
+                    {F('target', 'Target ACOS, %', 'Blank uses your Rules tab', '0.1')}
+                    {F('targetTacos', 'Target TACOS, %', 'Blank uses your Rules tab', '0.1')}
+                  </div>
+                  {cm == null && <div className="hint">{h.source}</div>}
                 </div>
               );
             })}
-            {!data.store && <p className="note">Margins and rules are saved on this phone only. Connect Supabase or Upstash Redis in Vercel to keep them everywhere and to keep a history.</p>}
+            {!data.store && <p className="note">Settings are saved on this phone only. Connect Supabase or Upstash Redis in Vercel to keep them everywhere and to keep a history.</p>}
           </section>
         )}
 
         {tab === 'rules' && (
           <section>
-            <p className="note" style={{ marginTop: 14 }}>These are your rules. Nothing is suggested until the first four are filled in.<span className="saved">{saved}</span></p>
+            <div className="pcard">
+              <h3>Your goals</h3>
+              <p className="note">Change these any time. Suggestions and the red and green colors follow them. Leave one blank to skip it.<span className="saved">{saved}</span></p>
+              <div className="fields">
+                {GOALS.map(([k, l, help, step]) => (
+                  <label className="f" key={k}>{l}<span>{help}</span>
+                    <input type="number" inputMode="decimal" step={step} defaultValue={settings.rules[k] ?? ''} key={k + String(settings.rules[k] ?? '')}
+                      onChange={(e) => persist({ ...settings, rules: { ...settings.rules, [k]: numOrNull(e.target.value) } })} />
+                  </label>
+                ))}
+              </div>
+            </div>
+            <h3 className="sec">How bids move</h3>
+            <p className="note">Nothing is suggested until the first four are filled in.</p>
             <div className="card"><div className="fields">
               {RULES.map(([k, l, help, step]) => (
                 <label className="f" key={k}>{l}<span>{help}</span>
@@ -296,10 +337,13 @@ export default function BidDesk() {
         {tab === 'history' && <History />}
       </main>
 
-      {tab === 'changes' && picked.length > 0 && (
+      {all.length > 0 && (
         <div className="bar"><div className="wrap">
-          <div>{picked.length} change{picked.length === 1 ? '' : 's'} picked</div>
-          <button type="button" onClick={review}>Review changes</button>
+          <div>{all.length} change{all.length === 1 ? '' : 's'} waiting · nothing is live yet</div>
+          <div className="bar-acts">
+            {Object.keys(queue).length > 0 && <button type="button" className="ghost" onClick={() => setQueue({})}>Clear</button>}
+            <button type="button" onClick={review}>Review changes</button>
+          </div>
         </div></div>
       )}
 
@@ -309,26 +353,26 @@ export default function BidDesk() {
             {sheet.phase === 'done' ? (
               <>
                 <h2 id="sheetTitle">{sheet.result.failed ? `${sheet.result.changes.length - sheet.result.failed} applied, ${sheet.result.failed} failed` : 'Bids applied'}</h2>
-                <table className="prev"><thead><tr><th>Keyword</th><th className="n">New</th><th>Result</th></tr></thead><tbody>
-                  {sheet.result.changes.map((c: any) => <tr key={c.id}><td>{c.text || c.id}</td><td className="n">{money(c.to)}</td><td>{c.result}</td></tr>)}
+                <table className="prev"><thead><tr><th>Change</th><th className="n">New</th><th>Result</th></tr></thead><tbody>
+                  {sheet.result.changes.map((c: any) => <tr key={c.key || c.id}><td>{c.text || c.id}</td><td className="n">{c.to}</td><td>{c.result}</td></tr>)}
                 </tbody></table>
-                <div className="acts"><button className="pri" type="button" onClick={() => { setSheet(null); load(); }}>Done</button></div>
+                <div className="acts"><button className="pri" type="button" onClick={() => { setSheet(null); setQueue({}); load(); }}>Done</button></div>
               </>
             ) : (
               <>
-                <h2 id="sheetTitle">Review {picked.length} change{picked.length === 1 ? '' : 's'}</h2>
-                <p className="note">Nothing has changed yet. Amazon's current bids are shown as Now.</p>
+                <h2 id="sheetTitle">Review {all.length} change{all.length === 1 ? '' : 's'}</h2>
+                <p className="note">Nothing has changed yet. Now shows what Amazon has at this moment.</p>
                 {!sheet.token && !sheet.error && <p className="note">Checking with Amazon…</p>}
                 {sheet.error && <div className="err" role="alert">{sheet.error}</div>}
-                <table className="prev"><thead><tr><th>Keyword</th><th className="n">Now</th><th className="n">New</th></tr></thead><tbody>
-                  {picked.map((v) => {
-                    const p = sheet.preview?.[v.r.id];
-                    const moved = p?.current != null && v.r.bid != null && Math.abs(p.current - v.r.bid) >= 0.01;
+                <table className="prev"><thead><tr><th>Change</th><th className="n">Now</th><th className="n">New</th></tr></thead><tbody>
+                  {all.map((x) => {
+                    const p = sheet.preview?.[qkey(x.c)];
+                    const cur = p?.current == null ? x.from : typeof p.current === 'number' ? (x.c.kind === 'placement' ? p.current + '%' : money(p.current)) : String(p.current).toLowerCase();
                     return (
-                      <tr key={v.r.id}>
-                        <td>{v.r.text}<div className="camp">{v.r.campaign}{moved ? ' · bid changed since you loaded' : ''}{p?.message ? ' · ' + p.message : ''}</div></td>
-                        <td className="n">{money(p?.current ?? v.r.bid)}</td>
-                        <td className="n"><b>{money(v.bid)}</b></td>
+                      <tr key={qkey(x.c)}>
+                        <td>{x.text}<div className="camp">{x.what}{p?.message ? ' · ' + p.message : ''}</div></td>
+                        <td className="n">{cur}</td>
+                        <td className="n"><b>{x.to}</b></td>
                       </tr>
                     );
                   })}
@@ -336,7 +380,7 @@ export default function BidDesk() {
                 <div className="acts">
                   <button type="button" onClick={() => setSheet(null)} disabled={sheet.phase === 'applying'}>Cancel</button>
                   <button className="pri" type="button" onClick={apply} disabled={!sheet.token || sheet.phase === 'applying'}>
-                    {sheet.phase === 'applying' ? 'Applying…' : `Apply ${picked.length} bid${picked.length === 1 ? '' : 's'}`}
+                    {sheet.phase === 'applying' ? 'Applying…' : `Apply ${all.length} change${all.length === 1 ? '' : 's'}`}
                   </button>
                 </div>
               </>

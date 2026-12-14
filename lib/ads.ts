@@ -93,29 +93,4 @@ export async function attachLiveBids(rows: Row[]) {
   }
 }
 
-export type Update = { id: string; type: 'keyword' | 'target'; bid: number };
-
-export async function sendBids(updates: Update[], confirm: boolean, stamp: string) {
-  const kw = updates.filter((u) => u.type === 'keyword');
-  const tg = updates.filter((u) => u.type === 'target');
-  const calls: { name: string; args: Record<string, unknown> }[] = [];
-  const reason = 'Bid desk: ACOS and margin rules, approved in app';
-  chunks(kw, 100).forEach((c, i) =>
-    calls.push({ name: 'update_keyword_bids', args: { updates: c.map((u) => ({ keyword_id: u.id, bid: u.bid })), confirm, ...(confirm ? { idempotency_key: `biddesk-${stamp}-k${i}`, reason, actor: 'bid-desk-app' } : {}) } }),
-  );
-  chunks(tg, 100).forEach((c, i) =>
-    calls.push({ name: 'update_target_bids', args: { updates: c.map((u) => ({ target_id: u.id, bid: u.bid })), confirm, ...(confirm ? { idempotency_key: `biddesk-${stamp}-t${i}`, reason, actor: 'bid-desk-app' } : {}) } }),
-  );
-  const res = await callTools(calls);
-  const out: Record<string, { current: number | null; status: string; message?: string }> = {};
-  for (const p of res) {
-    for (const x of p?.rows || p?.results || p?.updates || []) {
-      const id = String(x.keyword_id ?? x.target_id ?? x.keywordId ?? x.targetId ?? '');
-      if (!id) continue;
-      out[id] = { current: x.current_bid == null ? null : +x.current_bid, status: String(x.status ?? (x.success === false ? 'failed' : 'ok')), message: x.message ?? x.error ?? undefined };
-    }
-  }
-  return { byId: out, raw: res };
-}
-
 export { callTool };

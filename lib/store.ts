@@ -97,7 +97,7 @@ export type HistoryEntry = {
   at: string;
   ok: number;
   failed: number;
-  changes: { id: string; type: string; text: string; from: number | null; to: number; result: string }[];
+  changes: { key?: string; id: string; kind?: string; type: string; text: string; from: number | string | null; to: number | string; result: string }[];
 };
 
 export async function addHistory(h: HistoryEntry) {

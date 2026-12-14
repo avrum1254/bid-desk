@@ -29,7 +29,8 @@ export type ProductStat = {
   clicks: number;
 };
 
-export type ProductSetting = { margin?: number | null; target?: number | null };
+// margin: typed margin before ads. cogs/fees/price: per-unit numbers; when all three are set the margin comes from them.
+export type ProductSetting = { margin?: number | null; target?: number | null; cogs?: number | null; fees?: number | null; price?: number | null; targetTacos?: number | null };
 
 export type Rules = {
   days?: number | null;
@@ -38,6 +39,11 @@ export type Rules = {
   maxDown?: number | null;
   minBid?: number | null;
   maxBid?: number | null;
+  // The user's own targets. All optional and changeable on the Rules tab.
+  targetMargin?: number | null; // net margin after ads, % of sales
+  targetAcos?: number | null;
+  targetTacos?: number | null;
+  targetCpc?: number | null;
 };
 
 export type Settings = { products: Record<string, ProductSetting>; rules: Rules };
@@ -62,7 +68,32 @@ export const MAX_BID = 100;
 const num = (v: unknown): number | null =>
   v === '' || v == null || Number.isNaN(Number(v)) ? null : Number(v);
 
+export function costMargin(p: ProductSetting | undefined): number | null {
+  const price = num(p?.price), cogs = num(p?.cogs), fees = num(p?.fees);
+  if (price == null || cogs == null || fees == null || price <= 0) return null;
+  return Math.round(((price - cogs - fees) / price) * 1000) / 10;
+}
+
+// Where a product's target ACOS comes from, in order: the product's own target,
+// the account target ACOS, margin minus the target net margin, or break-even.
+export function targetOf(asin: string, margin: number, settings: Settings): number {
+  const R = settings.rules || {};
+  const own = num(settings.products[asin]?.target);
+  if (own != null) return own;
+  const ta = num(R.targetAcos);
+  if (ta != null) return ta;
+  const tm = num(R.targetMargin);
+  if (tm != null) return margin - tm;
+  return margin;
+}
+
+export function tacosTargetOf(asin: string, settings: Settings): number | null {
+  return num(settings.products[asin]?.targetTacos) ?? num(settings.rules?.targetTacos);
+}
+
 export function marginOf(asin: string, settings: Settings, info: Record<string, ProductInfo>): number | null {
+  const fromCost = costMargin(settings.products[asin]);
+  if (fromCost != null) return fromCost;
   const own = num(settings.products[asin]?.margin);
   if (own != null) return own;
   const d = info[asin];
@@ -79,6 +110,7 @@ export function rulesReady(r: Rules) {
     maxDown: maxDown ?? 0,
     minBid: num(r.minBid),
     maxBid: num(r.maxBid),
+    targetCpc: num(r.targetCpc),
   };
 }
 
@@ -89,7 +121,7 @@ export function blendFor(row: Row, settings: Settings, info: Record<string, Prod
   for (const [a, wt] of row.asins) {
     const m = marginOf(a, settings, info);
     if (m == null) { missing.push(a); continue; }
-    const t = num(settings.products[a]?.target) ?? m;
+    const t = targetOf(a, m, settings);
     w += wt; mg += m * wt; tg += t * wt;
   }
   if (missing.length || w <= 0) return { missing: missing.length ? missing : ['?'] };
@@ -118,6 +150,7 @@ export function suggest(row: Row, settings: Settings, info: Record<string, Produ
   let nb = Math.min(Math.max(ideal, row.bid * (1 - R.maxDown / 100)), row.bid * (1 + R.maxUp / 100));
   if (R.minBid != null) nb = Math.max(nb, R.minBid);
   if (R.maxBid != null) nb = Math.min(nb, R.maxBid);
+  if (R.targetCpc != null && R.targetCpc > 0) nb = Math.min(nb, R.targetCpc);
   nb = Math.min(MAX_BID, Math.max(MIN_BID, Math.round(nb * 100) / 100));
   const why = pr.target <= 0
     ? `Your target ACOS is ${pct(pr.target)}, so no ad spend pays for itself here. The bid comes down by your biggest cut.`
