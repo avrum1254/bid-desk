@@ -37,7 +37,7 @@ export async function loadManager(start: string, end: string, force = false): Pr
   const hit = cache.get(ck);
   if (!force && hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.v;
   const d = { start_date: start, end_date: end };
-  const [cp, ap, kp, st, pl, pp, tc] = await callTools([
+  const [cp, ap, kp0, st0, pl, pp0, tc] = await callTools([
     { name: 'get_campaign_performance', args: { ...d, limit: 1000 } },
     { name: 'get_adgroup_performance', args: { ...d, limit: 1000 } },
     { name: 'get_keyword_performance', args: { ...d, limit: 1000 } },
@@ -46,6 +46,23 @@ export async function loadManager(start: string, end: string, force = false): Pr
     { name: 'get_product_performance', args: { ...d, limit: 1000 } },
     { name: 'get_tacos', args: { ...d, limit: 200, include_zero_sales: true } },
   ], 7);
+
+  // Long lists come back 200 rows at a time; read up to 1,000 rows of each.
+  const more = async (first: any, name: string, args: Record<string, unknown>) => {
+    const rows = [...(first?.rows || [])];
+    let next = first?.pagination?.has_more ? first.pagination.next_offset : null;
+    while (next != null && rows.length < 1000) {
+      const [p] = await callTools([{ name, args: { ...args, offset: next } }]);
+      rows.push(...(p?.rows || []));
+      next = p?.pagination?.has_more ? p.pagination.next_offset : null;
+    }
+    return { rows };
+  };
+  const [kp, st, pp] = await Promise.all([
+    more(kp0, 'get_keyword_performance', { ...d, limit: 1000 }),
+    more(st0, 'get_search_terms', { ...d, limit: 1000, ad_product: 'SP' }),
+    more(pp0, 'get_product_performance', { ...d, limit: 1000 }),
+  ]);
 
   // Which products each ad group and campaign advertises, weighted by spend and sales.
   const agAsin: Record<string, Record<string, number>> = {};
