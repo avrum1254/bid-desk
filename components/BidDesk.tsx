@@ -164,17 +164,23 @@ function Desk() {
   }, [picked, queue]);
   const setChange = (k: string, item: QItem | null) => setQueue((q) => { const n = { ...q }; if (item) n[k] = item; else delete n[k]; return n; });
 
-  function persist(next: Settings) {
+  // Every edit builds on the newest settings, and an older save's answer never undoes a newer edit.
+  const latest = useRef(settings);
+  latest.current = settings;
+  const saveSeq = useRef(0);
+  function persist(change: (s: Settings) => Settings) {
+    const next = change(latest.current);
+    latest.current = next;
     setSettings(next);
     setSaved('Saving…');
     if (saveTimer.current) clearTimeout(saveTimer.current);
+    const seq = ++saveSeq.current;
     saveTimer.current = setTimeout(async () => {
       try {
         const j = await api('/api/settings', { method: 'PUT', body: JSON.stringify(next) });
-        setSettings(j.settings);
-        setSaved('Saved');
+        if (seq === saveSeq.current) { latest.current = j.settings; setSettings(j.settings); setSaved('Saved'); }
       } catch (e) {
-        setSaved((e as Error).message);
+        if (seq === saveSeq.current) setSaved((e as Error).message);
       }
     }, 600);
   }
@@ -307,7 +313,7 @@ function Desk() {
               const h = info[asin];
               const m = marginOf(asin, settings, info);
               const C = costsOf(st, h.auto);
-              const set = (k: 'margin' | 'target' | 'cogs' | 'fees' | 'price' | 'targetTacos', v: string) => persist({ ...settings, products: { ...settings.products, [asin]: { ...st, [k]: numOrNull(v) } } });
+              const set = (k: 'margin' | 'target' | 'cogs' | 'fees' | 'price' | 'targetTacos', v: string) => persist((cur) => ({ ...cur, products: { ...cur.products, [asin]: { ...(cur.products[asin] || {}), [k]: numOrNull(v) } } }));
               const F = (k: 'margin' | 'target' | 'cogs' | 'fees' | 'price' | 'targetTacos', label: string, help: string, step = '0.01', ph = '') => (
                 <label className="f" key={k}>{label}<span>{help}</span>
                   <input type="number" inputMode="decimal" step={step} placeholder={ph} defaultValue={(st as any)[k] ?? ''} onChange={(e) => set(k, e.target.value)} />
@@ -369,7 +375,7 @@ function Desk() {
                 {GOALS.map(([k, l, help, step]) => (
                   <label className="f" key={k}>{l}<span>{help}</span>
                     <input type="number" inputMode="decimal" step={step} defaultValue={settings.rules[k] ?? ''} key={k + String(settings.rules[k] ?? '')}
-                      onChange={(e) => persist({ ...settings, rules: { ...settings.rules, [k]: numOrNull(e.target.value) } })} />
+                      onChange={(e) => { const v = numOrNull(e.target.value); persist((cur) => ({ ...cur, rules: { ...cur.rules, [k]: v } })); }} />
                   </label>
                 ))}
               </div>
@@ -380,7 +386,7 @@ function Desk() {
               {RULES.map(([k, l, help, step]) => (
                 <label className="f" key={k}>{l}<span>{help}</span>
                   <input type="number" inputMode="decimal" step={step} defaultValue={settings.rules[k] ?? ''} key={k + String(settings.rules[k] ?? '')}
-                    onChange={(e) => persist({ ...settings, rules: { ...settings.rules, [k]: numOrNull(e.target.value) } })} />
+                    onChange={(e) => { const v = numOrNull(e.target.value); persist((cur) => ({ ...cur, rules: { ...cur.rules, [k]: v } })); }} />
                 </label>
               ))}
             </div></div>
